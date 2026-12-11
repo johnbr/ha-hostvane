@@ -1,0 +1,141 @@
+#!/bin/sh
+# hostvane installer. Installs or upgrades the agent binary, a `hostvane`
+# service user, /etc/hostvane/hostvane.toml (only if missing) and an OpenRC or
+# systemd service, starts it, and prints the pairing string for Home Assistant.
+#
+#   sudo ./install.sh [path/to/hostvane]        install or upgrade
+#   sudo ./install.sh --uninstall [--purge]     remove; --purge also deletes the
+#                                               config, token, certificate and user
+#
+# Run it from an extracted release archive (binary beside this script) or a
+# repository checkout (pass the binary you built).
+set -eu
+
+BIN_DIR=/usr/local/bin
+CONF_DIR=/etc/hostvane
+STATE_DIR=/var/lib/hostvane
+USER_NAME=hostvane
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+die() {
+    echo "install.sh: $*" >&2
+    exit 1
+}
+
+[ "$(id -u)" -eq 0 ] || die "run as root (sudo ./install.sh)"
+
+init_system() {
+    if [ -d /run/systemd/system ]; then
+        echo systemd
+    elif command -v openrc-run >/dev/null 2>&1 && [ -d /run/openrc ]; then
+        echo openrc
+    else
+        echo none
+    fi
+}
+
+contrib() {
+    f="$HERE/contrib/$1"
+    [ -f "$f" ] || die "missing $f: run this from a release archive or a repository checkout"
+    echo "$f"
+}
+
+ensure_user() {
+    id "$USER_NAME" >/dev/null 2>&1 && return 0
+    nologin=$(command -v nologin || echo /bin/false)
+    if command -v useradd >/dev/null 2>&1; then
+        groupadd --system "$USER_NAME" 2>/dev/null || true
+        useradd --system --gid "$USER_NAME" --home-dir "$STATE_DIR" --no-create-home \
+            --shell "$nologin" --comment "hostvane agent" "$USER_NAME"
+    elif command -v adduser >/dev/null 2>&1; then
+        addgroup -S "$USER_NAME" 2>/dev/null || true
+        adduser -S -D -H -h "$STATE_DIR" -s "$nologin" -G "$USER_NAME" "$USER_NAME"
+    else
+        die "neither useradd nor adduser is available to create the $USER_NAME user"
+    fi
+}
+
+uninstall() {
+    purge=$1
+    case $(init_system) in
+    systemd)
+        systemctl disable --now hostvane 2>/dev/null || true
+        rm -f /etc/systemd/system/hostvane.service
+        systemctl daemon-reload
+        ;;
+    openrc)
+        rc-service hostvane stop 2>/dev/null || true
+        rc-update del hostvane default 2>/dev/null || true
+        rm -f /etc/init.d/hostvane
+        ;;
+    esac
+    rm -f "$BIN_DIR/hostvane"
+    if [ "$purge" = 1 ]; then
+        rm -f /etc/conf.d/hostvane
+        rm -rf "$CONF_DIR" "$STATE_DIR"
+        if id "$USER_NAME" >/dev/null 2>&1; then
+            userdel "$USER_NAME" 2>/dev/null || deluser "$USER_NAME" 2>/dev/null || true
+        fi
+        echo "hostvane removed, with its configuration, token and certificate."
+    else
+        echo "hostvane removed. $CONF_DIR and $STATE_DIR were kept (--purge removes them)."
+    fi
+}
+
+case "${1:-}" in
+--uninstall)
+    if [ "${2:-}" = --purge ]; then uninstall 1; else uninstall 0; fi
+    exit 0
+    ;;
+-h | --help)
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+esac
+
+BIN=${1:-$HERE/hostvane}
+[ -f "$BIN" ] || die "no agent binary at $BIN (pass its path)"
+"$BIN" version >/dev/null 2>&1 || die "$BIN does not run on this machine (wrong architecture or C library?)"
+
+ensure_user
+install -d -m 0755 "$BIN_DIR"
+install -m 0755 "$BIN" "$BIN_DIR/hostvane.new"
+mv -f "$BIN_DIR/hostvane.new" "$BIN_DIR/hostvane"
+
+install -d -m 0755 "$CONF_DIR"
+if [ ! -f "$CONF_DIR/hostvane.toml" ]; then
+    install -m 0644 "$(contrib hostvane.toml)" "$CONF_DIR/hostvane.toml"
+fi
+"$BIN_DIR/hostvane" check -c "$CONF_DIR/hostvane.toml" >/dev/null || die "$CONF_DIR/hostvane.toml is not valid"
+install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$STATE_DIR"
+
+case $(init_system) in
+systemd)
+    install -m 0644 "$(contrib systemd/hostvane.service)" /etc/systemd/system/hostvane.service
+    systemctl daemon-reload
+    systemctl enable hostvane >/dev/null
+    systemctl restart hostvane
+    ;;
+openrc)
+    install -m 0755 "$(contrib openrc/hostvane.initd)" /etc/init.d/hostvane
+    [ -f /etc/conf.d/hostvane ] || install -m 0644 "$(contrib openrc/hostvane.confd)" /etc/conf.d/hostvane
+    rc-update add hostvane default >/dev/null
+    rc-service hostvane restart
+    ;;
+none)
+    echo "No systemd or OpenRC found: start '$BIN_DIR/hostvane run' as the $USER_NAME user yourself."
+    exit 0
+    ;;
+esac
+
+i=0
+while [ ! -s "$STATE_DIR/token" ] && [ $i -lt 20 ]; do
+    sleep 0.5
+    i=$((i + 1))
+done
+echo
+echo "hostvane $("$BIN_DIR/hostvane" version | cut -d' ' -f2) is running."
+echo "In Home Assistant, add the hostvane integration and paste this pairing string."
+echo "Treat it like a password: it carries the API token."
+echo
+"$BIN_DIR/hostvane" pair -c "$CONF_DIR/hostvane.toml" || echo "(run 'sudo hostvane pair' once the service has started)"

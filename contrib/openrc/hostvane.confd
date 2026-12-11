@@ -1,0 +1,6 @@
+# /etc/conf.d/hostvane
+#HOSTVANE_BINARY=/usr/local/bin/hostvane
+#HOSTVANE_CONFIG=/etc/hostvane/hostvane.toml
+#HOSTVANE_USER=hostvane
+# Must match state_dir in hostvane.toml.
+#HOSTVANE_STATE_DIR=/var/lib/hostvane

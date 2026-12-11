@@ -1,0 +1,42 @@
+# /etc/hostvane/hostvane.toml: every key is optional; these are the defaults.
+
+# Addresses to listen on. "[::]" falls back to "0.0.0.0" on hosts without IPv6.
+#listen = ["[::]:9640"]
+
+# TLS 1.3 with a self-signed certificate generated on first start; Home
+# Assistant pins its fingerprint. Turning TLS off is refused unless every
+# listen address is loopback.
+#tls = true
+#tls_cert = "/etc/hostvane/cert.pem"   # your own certificate instead (PEM)
+#tls_key = "/etc/hostvane/key.pem"
+
+# The API token and certificate live here.
+#state_dir = "/var/lib/hostvane"
+
+# Where the host's /proc, /sys and /etc are, if the agent runs in a container
+# with the host's root mounted somewhere else.
+#root = "/"
+
+# Seconds between samples of CPU, memory and network counters (1-60), and of
+# filesystems and temperatures (5-600).
+#sample_interval = 5
+#slow_interval = 30
+
+[filesystems]
+# Mountpoint globs ("*" also matches "/"). A non-empty include list reports
+# exactly those mounts. Bind mounts of one device are reported once.
+#include = []
+#exclude = ["/var/lib/docker*", "/var/lib/containers*", "/var/lib/kubelet*", "/var/lib/rancher*",
+#           "/var/log/pods*", "/run/*", "/snap/*", "/var/snap/*", "/proc/*", "/sys/*", "/dev/*"]
+# NFS, CIFS and sshfs are skipped unless this is on: statvfs() blocks on a dead server.
+#include_network = false
+
+[network]
+# Interface globs. Empty include = every interface backed by a device, which
+# leaves out loopback, bridges, veth pairs and per-container interfaces.
+#include = []
+#exclude = []
+
+[temperatures]
+# Temperature id globs to leave out, e.g. ["acpitz_*", "coretemp_core_*"].
+#exclude = []

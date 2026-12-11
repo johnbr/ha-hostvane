@@ -1,0 +1,31 @@
+#!/sbin/openrc-run
+# hostvane: host metrics agent for Home Assistant.
+# Settings: /etc/conf.d/hostvane. Agent config: /etc/hostvane/hostvane.toml.
+
+name="hostvane"
+description="Host metrics agent for Home Assistant"
+
+: "${HOSTVANE_BINARY:=/usr/local/bin/hostvane}"
+: "${HOSTVANE_CONFIG:=/etc/hostvane/hostvane.toml}"
+: "${HOSTVANE_USER:=hostvane}"
+: "${HOSTVANE_STATE_DIR:=/var/lib/hostvane}"
+
+command="${HOSTVANE_BINARY}"
+command_args="run -c ${HOSTVANE_CONFIG}"
+command_user="${HOSTVANE_USER}:${HOSTVANE_USER}"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=0
+# Logs go to syslog: the agent logs a line at start and stop and little else.
+output_logger="logger -t hostvane -p daemon.info"
+error_logger="logger -t hostvane -p daemon.warning"
+
+depend() {
+    # Ordering only: the agent binds a wildcard address and needs no route.
+    after net firewall
+    use logger
+}
+
+start_pre() {
+    checkpath -d -m 0700 -o "${HOSTVANE_USER}:${HOSTVANE_USER}" "${HOSTVANE_STATE_DIR}"
+}
