@@ -184,6 +184,7 @@ HOST_SENSORS: tuple[HostvaneSensorDescription, ...] = (
         value_fn=_get("load", "1m"),
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
+        entity_registry_enabled_default=False,
     ),
     HostvaneSensorDescription(
         key="load_5m",

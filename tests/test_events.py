@@ -17,6 +17,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 
 from custom_components.hostvane.api import HostvaneConnectionError
+from custom_components.hostvane.const import DEFAULT_SCAN_INTERVAL
 from custom_components.hostvane.coordinator import host_store
 
 from .conftest import INFO, METRICS
@@ -84,7 +85,7 @@ async def test_suspend_holds_values_then_resume(
     agent.metrics.side_effect = lambda window: copy.deepcopy(METRICS)
     await send(hass, coordinator, {"event": "resume", "slept": 3600})
     assert status(hass) == "online"
-    assert coordinator.update_interval == timedelta(seconds=30)
+    assert coordinator.update_interval == timedelta(seconds=DEFAULT_SCAN_INTERVAL)
 
 
 async def test_suspend_without_hold(
@@ -152,7 +153,7 @@ async def test_reboot_then_back(
     assert status(hass) == "rebooting"
 
     agent.metrics.side_effect = HostvaneConnectionError("refused")
-    await tick(hass, freezer, 31)
+    await tick(hass, freezer, DEFAULT_SCAN_INTERVAL + 1)
     assert status(hass) == "rebooting"
     assert cpu(hass) == "unavailable"
 
@@ -194,7 +195,7 @@ async def test_service_stop(
     await send(hass, coordinator, {"event": "stopping", "reason": "service"})
     assert status(hass) == "stopped"
     agent.metrics.side_effect = HostvaneConnectionError("refused")
-    await tick(hass, freezer, 31)
+    await tick(hass, freezer, DEFAULT_SCAN_INTERVAL + 1)
     assert status(hass) == "stopped"
     assert cpu(hass) == "unavailable"
 
@@ -249,5 +250,5 @@ async def test_unannounced_silence_is_offline(
 ) -> None:
     await setup(hass, entry)
     agent.metrics.side_effect = HostvaneConnectionError("timeout")
-    await tick(hass, freezer, 31)
+    await tick(hass, freezer, DEFAULT_SCAN_INTERVAL + 1)
     assert status(hass) == "offline"

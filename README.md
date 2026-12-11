@@ -97,7 +97,7 @@ Filesystems and interfaces that appear later get entities without a reload.
 
 Home Assistant keeps one long-poll request open to each agent. The agent answers it the moment something happens, so these changes show within a second rather than at the next poll. A suspend is announced by the sleep hook that `install.sh` puts in place for elogind or systemd. While a host sleeps, HA polls it only every 5 minutes and doesn't log a connection error for each attempt. It notices the wake-up within about 10 seconds. If HA restarts while a host is asleep, the host comes back as asleep with its last readings.
 
-The poll interval defaults to 30 s and can be set from 10 to 600 s in the integration's options. Rates are averaged over exactly one interval, so a reading is never a stale or partial average.
+The poll interval defaults to 60 s, as Glances' did (each fast reading changes on nearly every poll, so the interval sets the recorder load) and can be set from 10 to 600 s in the integration's options. Rates are averaged over exactly one interval, so a reading is never a stale or partial average.
 
 If the agent's state directory is wiped, the token and certificate change, and Home Assistant asks you to pair again. If the host moves to a new address, use **Reconfigure** with a fresh pairing string.
 

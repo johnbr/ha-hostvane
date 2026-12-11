@@ -16,7 +16,7 @@ from pytest_homeassistant_custom_component.common import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.hostvane.const import DOMAIN
+from custom_components.hostvane.const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 from .conftest import INFO, METRICS
 
@@ -131,7 +131,7 @@ async def _setup(
 
 
 async def _tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    freezer.tick(timedelta(seconds=31))
+    freezer.tick(timedelta(seconds=DEFAULT_SCAN_INTERVAL + 1))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 

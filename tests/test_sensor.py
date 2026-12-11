@@ -18,7 +18,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.hostvane.api import HostvaneAuthError, HostvaneConnectionError
-from custom_components.hostvane.const import DOMAIN
+from custom_components.hostvane.const import DEFAULT_SCAN_INTERVAL, DOMAIN
 
 from .conftest import HOST_ID, INFO, METRICS
 
@@ -39,7 +39,7 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
 
 
 async def _tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    freezer.tick(timedelta(seconds=31))
+    freezer.tick(timedelta(seconds=DEFAULT_SCAN_INTERVAL + 1))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
@@ -66,7 +66,7 @@ async def test_entities(
     device = _device(hass)
     assert device.name == "norm"
     assert device.sw_version == "7.3.8-gentoo-x86_64"
-    agent.metrics.assert_called_with(30)
+    agent.metrics.assert_called_with(DEFAULT_SCAN_INTERVAL)
 
 
 async def test_no_swap_no_entity(
