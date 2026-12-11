@@ -70,6 +70,9 @@ uninstall() {
         ;;
     esac
     rm -f "$BIN_DIR/hostvane"
+    for d in /usr/lib/systemd/system-sleep /usr/lib/elogind/system-sleep /lib/elogind/system-sleep /lib64/elogind/system-sleep; do
+        rm -f "$d/hostvane"
+    done
     if [ "$purge" = 1 ]; then
         rm -f /etc/conf.d/hostvane
         rm -rf "$CONF_DIR" "$STATE_DIR"
@@ -127,6 +130,19 @@ none)
     exit 0
     ;;
 esac
+
+# The sleep hook, so a suspend shows as "asleep" in HA rather than "offline".
+# elogind and systemd each read one directory; install into those present.
+for d in /usr/lib/systemd/system-sleep /usr/lib/elogind/system-sleep /lib/elogind/system-sleep /lib64/elogind/system-sleep; do
+    if [ -d "$d" ]; then
+        install -m 0755 "$(contrib sleep/hostvane)" "$d/hostvane"
+        hook_installed=1
+    fi
+done
+if [ -z "${hook_installed:-}" ] && [ -d /run/systemd/system ]; then
+    install -d -m 0755 /usr/lib/systemd/system-sleep
+    install -m 0755 "$(contrib sleep/hostvane)" /usr/lib/systemd/system-sleep/hostvane
+fi
 
 i=0
 while [ ! -s "$STATE_DIR/token" ] && [ $i -lt 20 ]; do

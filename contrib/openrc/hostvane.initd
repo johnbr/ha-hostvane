@@ -28,4 +28,6 @@ depend() {
 
 start_pre() {
     checkpath -d -m 0700 -o "${HOSTVANE_USER}:${HOSTVANE_USER}" "${HOSTVANE_STATE_DIR}"
+    # The sleep hooks' control socket.
+    checkpath -d -m 0750 -o "${HOSTVANE_USER}:${HOSTVANE_USER}" /run/hostvane
 }

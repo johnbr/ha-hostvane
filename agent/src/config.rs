@@ -33,6 +33,9 @@ pub struct Config {
     pub filesystems: FsConfig,
     pub network: NetConfig,
     pub temperatures: TempConfig,
+    /// Unix socket the sleep hooks use (`hostvane notify`). The service
+    /// manager creates its directory.
+    pub control_socket: PathBuf,
 }
 
 impl Default for Config {
@@ -49,6 +52,7 @@ impl Default for Config {
             filesystems: FsConfig::default(),
             network: NetConfig::default(),
             temperatures: TempConfig::default(),
+            control_socket: PathBuf::from("/run/hostvane/control.sock"),
         }
     }
 }

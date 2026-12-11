@@ -10,6 +10,9 @@ Group=hostvane
 # /var/lib/hostvane: the API token and TLS certificate.
 StateDirectory=hostvane
 StateDirectoryMode=0700
+# /run/hostvane: the control socket the sleep hook uses.
+RuntimeDirectory=hostvane
+RuntimeDirectoryMode=0750
 Restart=on-failure
 RestartSec=5
 

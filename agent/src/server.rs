@@ -18,6 +18,8 @@ const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REQUESTS_PER_CONNECTION: usize = 1000;
+/// Longest a `/v1/events` request is held open, seconds.
+const MAX_EVENT_WAIT: f64 = 120.0;
 
 pub struct Api {
     pub shared: Arc<Shared>,
@@ -134,7 +136,11 @@ fn handle(stream: TcpStream, peer: SocketAddr, api: &Api, tls: Option<Arc<rustls
         };
         let resp = route(api, &req);
         let keep = req.keep_alive && served + 1 < MAX_REQUESTS_PER_CONNECTION;
-        if write_response(r.get_mut(), &resp, keep, req.method == "HEAD").is_err() || !keep {
+        let written = write_response(r.get_mut(), &resp, keep, req.method == "HEAD").is_ok();
+        if written && let Some(seq) = resp.delivers {
+            api.shared.events.delivered(seq);
+        }
+        if !written || !keep {
             return;
         }
         let _ = tcp.set_read_timeout(Some(IDLE_TIMEOUT));
@@ -157,7 +163,7 @@ pub fn route(api: &Api, req: &Request) -> Response {
             // Deliberately says nothing about the host: it is unauthenticated.
             Response::json(200, &serde_json::json!({ "status": "ok", "api": API_VERSION }))
         }
-        "/v1/info" | "/v1/metrics" => {
+        "/v1/info" | "/v1/metrics" | "/v1/events" => {
             if !get {
                 return method_not_allowed("GET");
             }
@@ -168,6 +174,8 @@ pub fn route(api: &Api, req: &Request) -> Response {
             }
             if req.path == "/v1/info" {
                 Response::json(200, &api.shared.info())
+            } else if req.path == "/v1/events" {
+                events(api, req)
             } else {
                 let window = match req.param("window") {
                     None => 30.0,
@@ -181,6 +189,26 @@ pub fn route(api: &Api, req: &Request) -> Response {
         }
         _ => Response::error(404, "not found"),
     }
+}
+
+/// `GET /v1/events?instance=I&since=N&timeout=S`: held open until there is
+/// an event newer than `since`, or `timeout` seconds (default 55, at most
+/// 120) pass.
+fn events(api: &Api, req: &Request) -> Response {
+    let since = match req.param("since").map(str::parse::<u64>) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => return Response::error(400, "since must be an event sequence number"),
+    };
+    let timeout = match req.param("timeout").map(str::parse::<f64>) {
+        None => 55.0,
+        Some(Ok(t)) if t.is_finite() && t >= 0.0 => t.min(MAX_EVENT_WAIT),
+        Some(_) => return Response::error(400, "timeout must be a number of seconds"),
+    };
+    let batch = api.shared.events.wait(req.param("instance"), since, Duration::from_secs_f64(timeout));
+    let mut r = Response::json(200, &batch);
+    r.delivers = batch.events.last().map(|e| e.seq);
+    r
 }
 
 fn method_not_allowed(allow: &str) -> Response {

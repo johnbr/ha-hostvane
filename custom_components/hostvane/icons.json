@@ -4,6 +4,9 @@
       "status": {
         "default": "mdi:server-network",
         "state": {
+          "asleep": "mdi:sleep",
+          "rebooting": "mdi:restart",
+          "stopped": "mdi:stop-circle-outline",
           "offline": "mdi:server-network-off"
         }
       },

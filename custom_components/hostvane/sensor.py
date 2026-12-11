@@ -25,7 +25,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, STATES
 from .coordinator import HostvaneConfigEntry, HostvaneCoordinator, short_name
 
 Data = dict[str, Any]
@@ -148,9 +148,6 @@ HOST_SENSORS: tuple[HostvaneSensorDescription, ...] = (
         device_class=SensorDeviceClass.TIMESTAMP,
     ),
 )
-
-STATUS_ONLINE = "online"
-STATUS_OFFLINE = "offline"
 
 
 def _fs_sensors(item: Data) -> list[HostvaneSensorDescription]:
@@ -359,11 +356,12 @@ class HostvaneSensor(HostvaneEntity, SensorEntity):
 
 
 class HostvaneStatusSensor(HostvaneEntity, SensorEntity):
-    """Whether the agent answers. Stays available so it can say "offline"."""
+    """Online, asleep, rebooting, stopped or offline. Always available, so
+    it can say which."""
 
     _attr_translation_key = "status"
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options: ClassVar[list[str]] = [STATUS_ONLINE, STATUS_OFFLINE]
+    _attr_options: ClassVar[list[str]] = list(STATES)
 
     def __init__(self, coordinator: HostvaneCoordinator) -> None:
         """Bind to the coordinator."""
@@ -376,8 +374,13 @@ class HostvaneStatusSensor(HostvaneEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        """Online while polls succeed."""
-        return STATUS_ONLINE if self.coordinator.last_update_success else STATUS_OFFLINE
+        """The coordinator's view of the host."""
+        return self.coordinator.state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """When the host entered this state."""
+        return {"since": self.coordinator.state_since.isoformat()}
 
 
 class HostvaneKernelSensor(HostvaneEntity, SensorEntity):

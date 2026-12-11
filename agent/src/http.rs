@@ -169,13 +169,16 @@ pub struct Response {
     pub content_type: &'static str,
     pub body: Vec<u8>,
     pub headers: Vec<(&'static str, String)>,
+    /// For `/v1/events`: the newest event seq in the body, reported as
+    /// delivered once the response has been written.
+    pub delivers: Option<u64>,
 }
 
 impl Response {
     pub fn json<T: serde::Serialize>(status: u16, v: &T) -> Response {
         let mut body = serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec());
         body.push(b'\n');
-        Response { status, content_type: "application/json", body, headers: Vec::new() }
+        Response { status, content_type: "application/json", body, headers: Vec::new(), delivers: None }
     }
 
     pub fn error(status: u16, msg: &str) -> Response {

@@ -1,0 +1,11 @@
+#!/bin/sh
+# hostvane sleep hook (elogind and systemd system-sleep).
+#
+# Tells the agent the host is about to sleep, or has woken, so Home Assistant
+# shows it as asleep instead of dead. The agent waits at most 1.5 s for HA to
+# hear it. This hook never fails and never blocks a suspend.
+case "$1" in
+pre) /usr/local/bin/hostvane notify suspend >/dev/null 2>&1 ;;
+post) /usr/local/bin/hostvane notify resume >/dev/null 2>&1 ;;
+esac
+exit 0

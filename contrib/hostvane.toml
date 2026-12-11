@@ -22,6 +22,10 @@
 #sample_interval = 5
 #slow_interval = 30
 
+# Unix socket the sleep hook uses to announce a suspend or wake-up
+# (`hostvane notify`). The service creates its directory.
+#control_socket = "/run/hostvane/control.sock"
+
 [filesystems]
 # Mountpoint globs ("*" also matches "/"). A non-empty include list reports
 # exactly those mounts. Bind mounts of one device are reported once.

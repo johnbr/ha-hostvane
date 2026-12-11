@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -12,11 +10,14 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import HostvaneAuthError, HostvaneClient, HostvaneError
 from .const import (
     CONF_FINGERPRINT,
+    CONF_HOLD_ASLEEP,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
+    DEFAULT_HOLD_ASLEEP,
     DEFAULT_SCAN_INTERVAL,
+    STATE_ASLEEP,
 )
-from .coordinator import HostvaneConfigEntry, HostvaneCoordinator
+from .coordinator import HostvaneConfigEntry, HostvaneCoordinator, host_store
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -32,33 +33,65 @@ def client_for(hass: HomeAssistant, data: dict) -> HostvaneClient:
     )
 
 
+def _options(entry: HostvaneConfigEntry) -> tuple[int, bool]:
+    return (
+        int(entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
+        bool(entry.options.get(CONF_HOLD_ASLEEP, DEFAULT_HOLD_ASLEEP)),
+    )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> bool:
     """Connect to the agent and set up its entities."""
     client = client_for(hass, dict(entry.data))
+    store = host_store(hass, entry.entry_id)
+    interval, hold_asleep = _options(entry)
+    cached = await store.async_load() or {}
+    restore = False
     try:
         info = await client.info()
     except HostvaneAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except HostvaneError as err:
-        raise ConfigEntryNotReady(str(err)) from err
+        # A host that went to sleep before HA restarted can't answer; show
+        # it as asleep with its last readings instead of failing setup.
+        restore = (
+            hold_asleep
+            and cached.get("state") == STATE_ASLEEP
+            and bool(cached.get("info"))
+            and bool(cached.get("metrics"))
+        )
+        if not restore:
+            raise ConfigEntryNotReady(str(err)) from err
+        info = cached["info"]
 
-    interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    coordinator = HostvaneCoordinator(hass, entry, client, info, interval)
+    coordinator = HostvaneCoordinator(
+        hass, entry, client, info, interval, hold_asleep, store
+    )
+    if restore:
+        coordinator.restore_asleep(cached)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if coordinator.supports_events:
+        entry.async_create_background_task(
+            hass, coordinator.async_listen_events(), f"{coordinator.name} events"
+        )
     return True
 
 
 async def _options_updated(hass: HomeAssistant, entry: HostvaneConfigEntry) -> None:
-    """A new poll interval takes effect at once, without a reload."""
+    """New options take effect at once, without a reload."""
     coordinator = entry.runtime_data
-    seconds = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
-    coordinator.update_interval = timedelta(seconds=seconds)
+    coordinator.set_options(*_options(entry))
     await coordinator.async_request_refresh()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> None:
+    """Forget the cached state of a removed host."""
+    await host_store(hass, entry.entry_id).async_remove()

@@ -17,6 +17,7 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -28,8 +29,10 @@ from homeassistant.helpers.selector import (
 from .api import HostvaneAuthError, HostvaneClient, HostvaneError
 from .const import (
     CONF_FINGERPRINT,
+    CONF_HOLD_ASLEEP,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
+    DEFAULT_HOLD_ASLEEP,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_SCAN_INTERVAL,
@@ -147,7 +150,7 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class HostvaneOptionsFlow(OptionsFlow):
-    """Poll interval."""
+    """Poll interval, and whether a sleeping host keeps its readings."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -155,14 +158,17 @@ class HostvaneOptionsFlow(OptionsFlow):
         """Show and save the options."""
         if user_input is not None:
             return self.async_create_entry(
-                data={CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])}
+                data={
+                    CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                    CONF_HOLD_ASLEEP: bool(user_input[CONF_HOLD_ASLEEP]),
+                }
             )
-        current = self.config_entry.options.get(
-            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-        )
+        options = self.config_entry.options
+        interval = options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        hold = options.get(CONF_HOLD_ASLEEP, DEFAULT_HOLD_ASLEEP)
         schema = probatio.Schema(
             {
-                probatio.Required(CONF_SCAN_INTERVAL, default=current): NumberSelector(
+                probatio.Required(CONF_SCAN_INTERVAL, default=interval): NumberSelector(
                     NumberSelectorConfig(
                         min=MIN_SCAN_INTERVAL,
                         max=MAX_SCAN_INTERVAL,
@@ -171,6 +177,7 @@ class HostvaneOptionsFlow(OptionsFlow):
                         mode=NumberSelectorMode.BOX,
                     )
                 ),
+                probatio.Required(CONF_HOLD_ASLEEP, default=hold): BooleanSelector(),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)

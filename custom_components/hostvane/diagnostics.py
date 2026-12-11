@@ -21,6 +21,8 @@ async def async_get_config_entry_diagnostics(
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "options": dict(entry.options),
+        "state": coordinator.state,
+        "state_since": coordinator.state_since.isoformat(),
         "info": coordinator.info,
         "metrics": coordinator.data,
     }

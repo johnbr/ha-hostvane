@@ -104,6 +104,8 @@ async def test_reauth(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert entry.data[CONF_TOKEN] == new_token
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_reauth_wrong_host(
@@ -129,6 +131,8 @@ async def test_reconfigure(
     )
     assert result["reason"] == "reconfigure_successful"
     assert entry.data["port"] == 9641
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_options(
@@ -139,9 +143,10 @@ async def test_options(
     await hass.async_block_till_done()
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"scan_interval": 60}
+        result["flow_id"], {"scan_interval": 60, "hold_while_asleep": False}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert entry.runtime_data.window == 60
+    assert entry.runtime_data.hold_asleep is False
     agent.metrics.assert_called_with(60)

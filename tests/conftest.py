@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from collections.abc import Generator
 from typing import Any
@@ -26,6 +27,7 @@ INFO: dict[str, Any] = {
     "kernel": "7.3.8-gentoo-x86_64",
     "os": {"pretty_name": "Gentoo Linux"},
     "hardware": {"vendor": "ASUS", "product": "PN64"},
+    "capabilities": ["cpu", "memory", "events"],
 }
 
 METRICS: dict[str, Any] = {
@@ -86,6 +88,12 @@ def agent() -> Generator[AsyncMock]:
         client = cls.return_value
         client.info.side_effect = lambda: copy.deepcopy(INFO)
         client.metrics.side_effect = lambda window: copy.deepcopy(METRICS)
+
+        async def no_events(instance, since, wait):
+            # Like an agent with nothing to say: hold the request open.
+            await asyncio.Event().wait()
+
+        client.events.side_effect = no_events
         yield client
 
 

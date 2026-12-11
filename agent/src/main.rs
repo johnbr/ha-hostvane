@@ -2,6 +2,8 @@
 
 mod collect;
 mod config;
+mod control;
+mod events;
 mod http;
 mod server;
 mod state;
@@ -28,6 +30,8 @@ usage:
   hostvane [run]   [-c FILE]            run the agent (the service does this)
   hostvane pair    [-c FILE] [--host H] print the pairing string to paste into HA
   hostvane check   [-c FILE]            sample once and print what HA would get
+  hostvane notify  suspend|resume       tell HA the host is about to sleep or has
+                   [-c FILE]            woken (run by the sleep hook; always exits 0)
   hostvane version
 
   -c, --config FILE   default /etc/hostvane/hostvane.toml
@@ -38,10 +42,17 @@ struct Args {
     config: PathBuf,
     explicit_config: bool,
     host: Option<String>,
+    arg: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { cmd: "run".into(), config: PathBuf::from(DEFAULT_CONFIG), explicit_config: false, host: None };
+    let mut a = Args {
+        cmd: "run".into(),
+        config: PathBuf::from(DEFAULT_CONFIG),
+        explicit_config: false,
+        host: None,
+        arg: None,
+    };
     let mut it = std::env::args().skip(1);
     let mut cmd_seen = false;
     while let Some(arg) = it.next() {
@@ -57,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
                 a.cmd = c.into();
                 cmd_seen = true;
             }
+            c if a.cmd == "notify" && a.arg.is_none() && !c.starts_with('-') => a.arg = Some(c.into()),
             other => return Err(format!("unexpected argument: {other}")),
         }
     }
@@ -78,6 +90,10 @@ fn main() -> ExitCode {
         }
         "version" => {
             println!("hostvane {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "notify" => {
+            notify(&args);
             Ok(())
         }
         "run" | "pair" | "check" => match Config::load(&args.config, args.explicit_config) {
@@ -118,6 +134,20 @@ fn run(cfg: Config) -> Result<(), String> {
     let tls = if cfg.tls { Some(state::tls(&cfg, &identity.hostname, true)?) } else { None };
 
     let shared = Arc::new(collect::Shared::new(identity, cfg.sample_interval));
+    shared.events.push("started", None);
+    match control::bind(&cfg.control_socket) {
+        Ok(l) => {
+            let ev = shared.events.clone();
+            std::thread::Builder::new()
+                .name("control".into())
+                .stack_size(128 * 1024)
+                .spawn(move || control::serve(l, ev))
+                .map_err(|e| format!("spawn control: {e}"))?;
+        }
+        // Sleep hooks then can't announce a suspend; HA sees the host go
+        // offline instead. Everything else works.
+        Err(e) => log!("WARN", "{e}; suspend announcements are disabled"),
+    }
     // Fill both collectors before the first request can arrive, so /v1/info
     // has an inventory from the start.
     {
@@ -162,9 +192,50 @@ fn run(cfg: Config) -> Result<(), String> {
         tls.as_ref().map(|t| format!("TLS, {}", t.fingerprint)).unwrap_or_else(|| "plain HTTP".into()),
     );
     let api = Arc::new(server::Api { shared, token });
+    let events = api.shared.events.clone();
     server::serve(listeners, api, tls.map(|t| t.config), &STOP);
-    log!("INFO", "stopping");
+    let reason = stop_reason(&root);
+    log!("INFO", "stopping ({reason})");
+    // Let HA's long-poll hear why before the process goes. The connection
+    // threads are still running; only the accept loop has ended.
+    let seq = events.push("stopping", Some(reason.into()));
+    events.wait_delivered(seq, control::DELIVERY_WAIT);
+    let _ = std::fs::remove_file(&cfg.control_socket);
     Ok(())
+}
+
+/// Why the agent is being stopped: the whole machine going down, or just
+/// the service.
+fn stop_reason(root: &Root) -> &'static str {
+    // OpenRC records the runlevel it is changing to.
+    match root.read_trim("/run/openrc/softlevel").as_deref() {
+        Some("reboot") => return "reboot",
+        Some("shutdown") => return "shutdown",
+        _ => {}
+    }
+    // systemd: systemd-user-sessions creates /run/nologin as the system goes
+    // down; reboot and power-off can't be told apart from here.
+    if root.path("/run/systemd/system").is_dir() && root.path("/run/nologin").exists() {
+        return "shutdown";
+    }
+    "service"
+}
+
+fn notify(args: &Args) {
+    let event = args.arg.as_deref().unwrap_or("");
+    if event != "suspend" && event != "resume" {
+        eprintln!("hostvane notify: expected suspend or resume");
+        return;
+    }
+    let socket = Config::load(&args.config, args.explicit_config)
+        .map(|c| c.control_socket)
+        .unwrap_or_else(|_| Config::default().control_socket);
+    let reply = control::notify(&socket, event);
+    if reply.starts_with("ok") {
+        println!("hostvane: {event}: {reply}");
+    } else {
+        eprintln!("hostvane: {event}: {reply}");
+    }
 }
 
 fn pair(cfg: &Config, host: Option<&str>) -> Result<(), String> {

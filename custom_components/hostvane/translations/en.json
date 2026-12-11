@@ -45,10 +45,12 @@
       "init": {
         "title": "hostvane options",
         "data": {
-          "scan_interval": "Poll interval"
+          "scan_interval": "Poll interval",
+          "hold_while_asleep": "Keep readings while asleep"
         },
         "data_description": {
-          "scan_interval": "How often to read the host. Rates such as CPU usage and network throughput are averaged over exactly this interval."
+          "scan_interval": "How often to read the host. Rates such as CPU usage and network throughput are averaged over exactly this interval.",
+          "hold_while_asleep": "When the host announces it is going to sleep, keep showing its last readings until it wakes, instead of marking them unavailable."
         }
       }
     }
@@ -59,7 +61,15 @@
         "name": "Status",
         "state": {
           "online": "Online",
+          "asleep": "Asleep",
+          "rebooting": "Rebooting",
+          "stopped": "Stopped",
           "offline": "Offline"
+        },
+        "state_attributes": {
+          "since": {
+            "name": "Since"
+          }
         }
       },
       "kernel": {

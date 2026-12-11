@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::events::Events;
 use crate::log;
 use crate::util::{Root, boottime, monotonic, round, wall};
 
@@ -73,6 +74,7 @@ pub struct Identity {
 pub struct Shared {
     pub identity: Identity,
     pub interval: f64,
+    pub events: Arc<Events>,
     fast: Mutex<FastState>,
     slow: Mutex<SlowState>,
 }
@@ -85,7 +87,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     pub fn new(identity: Identity, interval: f64) -> Self {
-        Shared { identity, interval, fast: Mutex::default(), slow: Mutex::default() }
+        Shared { identity, interval, events: Arc::new(Events::new()), fast: Mutex::default(), slow: Mutex::default() }
     }
 
     pub fn set_slow(&self, s: SlowState) {
@@ -198,6 +200,7 @@ pub fn fast_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'stat
             Some(s) => {
                 if let Tick::Resumed(slept) = record(&shared, s, load, meminfo) {
                     log!("INFO", "resumed after about {:.0} s asleep", slept);
+                    shared.events.resumed(Some(slept));
                 }
             }
             None => log!("WARN", "could not read /proc/stat"),
@@ -293,6 +296,8 @@ pub struct Uptime {
 pub struct Suspend {
     pub count: u32,
     pub last_resume: Option<f64>,
+    /// A suspend was announced and hasn't happened yet.
+    pub pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -303,10 +308,19 @@ pub struct Collectors {
     pub slow_duration_ms: f64,
 }
 
+/// This run of the agent: `instance` changes on every start, so a client can
+/// tell a restarted agent from a rebooted host (`boot_id`).
+#[derive(Debug, Serialize)]
+pub struct AgentRun {
+    pub instance: String,
+    pub started: f64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Metrics {
     pub api: u32,
     pub host_id: String,
+    pub agent: AgentRun,
     pub time: f64,
     pub boot_id: Option<String>,
     /// Seconds the rates below actually cover (≥ the requested window once
@@ -377,7 +391,7 @@ impl Shared {
                 st.load,
                 st.mem.map(|m| m.report()),
                 fast_age,
-                Suspend { count: st.suspends, last_resume: st.last_resume },
+                Suspend { count: st.suspends, last_resume: st.last_resume, pending: false },
             )
         };
         let (filesystems, temperatures, slow_age, slow_duration_ms) = {
@@ -387,6 +401,7 @@ impl Shared {
         Metrics {
             api: API_VERSION,
             host_id: self.identity.host_id.clone(),
+            agent: self.agent_run(),
             time: round(wall(), 3),
             boot_id: self.identity.boot_id.clone(),
             window: span,
@@ -397,9 +412,13 @@ impl Shared {
             network: net,
             temperatures,
             uptime: Uptime { boot_time: self.identity.boot_time, seconds: round(boottime(), 0) },
-            suspend,
+            suspend: Suspend { pending: self.events.suspending(), ..suspend },
             collectors: Collectors { fast_age, slow_age, slow_duration_ms },
         }
+    }
+
+    fn agent_run(&self) -> AgentRun {
+        AgentRun { instance: self.events.instance.clone(), started: self.events.started }
     }
 
     pub fn info(&self) -> Info {
@@ -429,9 +448,20 @@ impl Shared {
         Info {
             api: API_VERSION,
             agent_version: env!("CARGO_PKG_VERSION"),
+            agent: self.agent_run(),
             identity: self.identity.clone(),
             memory_total,
-            capabilities: vec!["cpu", "load", "memory", "filesystems", "network", "temperatures", "uptime", "suspend"],
+            capabilities: vec![
+                "cpu",
+                "load",
+                "memory",
+                "filesystems",
+                "network",
+                "temperatures",
+                "uptime",
+                "suspend",
+                "events",
+            ],
             inventory: Inventory { filesystems, network, temperatures },
         }
     }
@@ -464,6 +494,7 @@ pub struct Inventory {
 pub struct Info {
     pub api: u32,
     pub agent_version: &'static str,
+    pub agent: AgentRun,
     #[serde(flatten)]
     pub identity: Identity,
     pub memory_total: Option<u64>,

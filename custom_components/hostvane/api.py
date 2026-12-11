@@ -18,6 +18,10 @@ class HostvaneConnectionError(HostvaneError):
     """The agent could not be reached or answered with an error."""
 
 
+class HostvaneNotSupported(HostvaneError):
+    """The agent is too old for this endpoint."""
+
+
 class HostvaneAuthError(HostvaneError):
     """The agent rejected the token, or presented a different certificate."""
 
@@ -46,9 +50,14 @@ class HostvaneClient:
             self._base = f"http://{url_host}:{port}"
             self._ssl = False
 
-    async def _get(self, path: str, params: dict[str, str] | None = None) -> Any:
+    async def _get(
+        self,
+        path: str,
+        params: dict[str, str] | None = None,
+        timeout: float = REQUEST_TIMEOUT,
+    ) -> Any:
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
+            async with asyncio.timeout(timeout):
                 async with self._session.get(
                     self._base + path,
                     params=params,
@@ -57,6 +66,8 @@ class HostvaneClient:
                 ) as resp:
                     if resp.status == 401:
                         raise HostvaneAuthError("token rejected")
+                    if resp.status == 404:
+                        raise HostvaneNotSupported(path)
                     if resp.status != 200:
                         raise HostvaneConnectionError(f"HTTP {resp.status}")
                     data = await resp.json()
@@ -71,6 +82,15 @@ class HostvaneClient:
     async def info(self) -> dict[str, Any]:
         """Identity, hardware and inventory."""
         return await self._get("/v1/info")
+
+    async def events(
+        self, instance: str | None, since: int, wait: int
+    ) -> dict[str, Any]:
+        """Long-poll: returns when there is an event newer than `since`."""
+        params = {"since": str(since), "timeout": str(wait)}
+        if instance:
+            params["instance"] = instance
+        return await self._get("/v1/events", params, timeout=wait + REQUEST_TIMEOUT)
 
     async def metrics(self, window: int) -> dict[str, Any]:
         """Every reading, rates averaged over `window` seconds."""
