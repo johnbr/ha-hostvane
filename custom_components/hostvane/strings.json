@@ -24,6 +24,16 @@
         "data": {
           "pairing": "Pairing string"
         }
+      },
+      "zeroconf_confirm": {
+        "title": "Pair with {name}",
+        "description": "A hostvane agent was found on {name}. Run `sudo hostvane pair` on that host and paste the line it prints. It starts with `hostvane://`.",
+        "data": {
+          "pairing": "Pairing string"
+        },
+        "data_description": {
+          "pairing": "Contains the host's address, its API token and its certificate fingerprint. Treat it like a password."
+        }
       }
     },
     "error": {
@@ -31,14 +41,17 @@
       "invalid_auth": "The agent rejected the token, or its certificate did not match the fingerprint. Run `sudo hostvane pair` again and paste the new line.",
       "not_pairing_string": "That is not a hostvane pairing string. It should start with `hostvane://`.",
       "bad_token": "The token in the pairing string is malformed.",
-      "bad_fingerprint": "The certificate fingerprint in the pairing string is missing or malformed."
+      "bad_fingerprint": "The certificate fingerprint in the pairing string is missing or malformed.",
+      "wrong_host": "That pairing string belongs to a different machine."
     },
     "abort": {
       "already_configured": "This host is already set up. Its connection details have been updated.",
       "reauth_successful": "Paired again.",
       "reconfigure_successful": "Connection updated.",
-      "wrong_host": "That pairing string belongs to a different machine."
-    }
+      "wrong_host": "That pairing string belongs to a different machine.",
+      "not_hostvane": "The discovered service doesn't identify a hostvane agent."
+    },
+    "flow_title": "{name}"
   },
   "options": {
     "step": {
@@ -143,7 +156,163 @@
       },
       "temperature": {
         "name": "{name} temperature"
+      },
+      "pressure_cpu": {
+        "name": "CPU pressure"
+      },
+      "pressure_cpu_full": {
+        "name": "CPU pressure (full)"
+      },
+      "pressure_memory": {
+        "name": "Memory pressure"
+      },
+      "pressure_memory_full": {
+        "name": "Memory pressure (full)"
+      },
+      "pressure_io": {
+        "name": "I/O pressure"
+      },
+      "pressure_io_full": {
+        "name": "I/O pressure (full)"
+      },
+      "swap_in": {
+        "name": "Swap in"
+      },
+      "swap_out": {
+        "name": "Swap out"
+      },
+      "oom_kills": {
+        "name": "OOM kills"
+      },
+      "processes": {
+        "name": "Processes"
+      },
+      "tasks_running": {
+        "name": "Running tasks"
+      },
+      "tasks_blocked": {
+        "name": "Blocked tasks"
+      },
+      "zombies": {
+        "name": "Zombie processes"
+      },
+      "clock_offset": {
+        "name": "Clock offset"
+      },
+      "clock_max_error": {
+        "name": "Clock maximum error"
+      },
+      "open_files": {
+        "name": "Open files"
+      },
+      "conntrack": {
+        "name": "Connection tracking table"
+      },
+      "memory_errors_corrected": {
+        "name": "Corrected memory errors"
+      },
+      "memory_errors_uncorrected": {
+        "name": "Uncorrected memory errors"
+      },
+      "block_busy": {
+        "name": "{name} busy"
+      },
+      "block_read": {
+        "name": "{name} read"
+      },
+      "block_write": {
+        "name": "{name} write"
+      },
+      "cgroup_cpu": {
+        "name": "{name} CPU"
+      },
+      "cgroup_memory": {
+        "name": "{name} memory"
+      },
+      "cgroup_memory_pressure": {
+        "name": "{name} memory pressure"
+      },
+      "gpu_utilization": {
+        "name": "{name} utilization"
+      },
+      "gpu_memory": {
+        "name": "{name} memory"
+      },
+      "gpu_temperature": {
+        "name": "{name} temperature"
+      },
+      "gpu_power": {
+        "name": "{name} power"
+      },
+      "top_cpu_process": {
+        "name": "Top CPU process",
+        "state_attributes": {
+          "process": {
+            "name": "Process"
+          },
+          "pid": {
+            "name": "PID"
+          },
+          "user": {
+            "name": "User"
+          },
+          "processes": {
+            "name": "Processes"
+          }
+        }
+      },
+      "top_memory_process": {
+        "name": "Top memory process",
+        "state_attributes": {
+          "process": {
+            "name": "Process"
+          },
+          "pid": {
+            "name": "PID"
+          },
+          "user": {
+            "name": "User"
+          },
+          "processes": {
+            "name": "Processes"
+          }
+        }
       }
+    },
+    "binary_sensor": {
+      "hung_tasks": {
+        "name": "Hung tasks",
+        "state_attributes": {
+          "tasks": {
+            "name": "Tasks"
+          }
+        }
+      },
+      "services": {
+        "name": "Services",
+        "state_attributes": {
+          "not_running": {
+            "name": "Not running"
+          }
+        }
+      },
+      "clock": {
+        "name": "Clock synchronization"
+      },
+      "service": {
+        "name": "Service {name}",
+        "state_attributes": {
+          "service_state": {
+            "name": "Service state"
+          }
+        }
+      }
+    }
+  },
+  "issues": {
+    "psi_unavailable": {
+      "title": "No pressure data from {host}",
+      "description": "The kernel on {host} ({kernel}) doesn't report pressure stall information (PSI), so the CPU, memory and I/O pressure sensors can't be created.\n\nMost distribution kernels include PSI. Some, such as kernels built with `CONFIG_PSI_DEFAULT_DISABLED=y` (Gentoo's default), switch it off unless the kernel command line has `psi=1`. Add `psi=1` to the boot loader's kernel options and reboot the host; the sensors then appear on their own and this notice clears.\n\nIf the kernel was built without `CONFIG_PSI`, it needs rebuilding with it, or you can ignore this notice."
     }
   }
 }

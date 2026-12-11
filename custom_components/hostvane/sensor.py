@@ -17,18 +17,19 @@ from homeassistant.const import (
     EntityCategory,
     UnitOfDataRate,
     UnitOfInformation,
+    UnitOfPower,
     UnitOfTemperature,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, STATES
-from .coordinator import HostvaneConfigEntry, HostvaneCoordinator, short_name
+from .const import STATES
+from .coordinator import HostvaneConfigEntry, HostvaneCoordinator
+from .entity import Data, HostvaneEntity, get
 
-Data = dict[str, Any]
+_get = get
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -40,6 +41,92 @@ class HostvaneSensorDescription(SensorEntityDescription):
     # Rates are absent for one poll after the agent starts or the host
     # resumes; keep showing the last value instead of going unavailable.
     hold_missing: bool = False
+    # Extra state attributes. Every key used here must be listed in
+    # HostvaneSensor._unrecorded_attributes: process lists change on every
+    # poll and would fill the recorder.
+    attrs_fn: Callable[[Data], dict[str, Any] | None] | None = None
+
+
+def _rate(
+    key: str, value_fn: Callable[[Data], Any], **kw: Any
+) -> HostvaneSensorDescription:
+    return HostvaneSensorDescription(
+        key=key,
+        translation_key=kw.pop("translation_key", key),
+        value_fn=value_fn,
+        native_unit_of_measurement=UnitOfDataRate.BYTES_PER_SECOND,
+        suggested_unit_of_measurement=kw.pop(
+            "suggested_unit_of_measurement", UnitOfDataRate.MEGABYTES_PER_SECOND
+        ),
+        device_class=SensorDeviceClass.DATA_RATE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        hold_missing=True,
+        **kw,
+    )
+
+
+def _bytes(
+    key: str, value_fn: Callable[[Data], Any], **kw: Any
+) -> HostvaneSensorDescription:
+    return HostvaneSensorDescription(
+        key=key,
+        translation_key=kw.pop("translation_key", key),
+        value_fn=value_fn,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=kw.pop(
+            "suggested_unit_of_measurement", UnitOfInformation.GIBIBYTES
+        ),
+        device_class=SensorDeviceClass.DATA_SIZE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        **kw,
+    )
+
+
+def _count(
+    key: str, value_fn: Callable[[Data], Any], **kw: Any
+) -> HostvaneSensorDescription:
+    return HostvaneSensorDescription(
+        key=key,
+        translation_key=kw.pop("translation_key", key),
+        value_fn=value_fn,
+        state_class=kw.pop("state_class", SensorStateClass.MEASUREMENT),
+        **kw,
+    )
+
+
+def _has(*path: str) -> Callable[[Data], bool]:
+    return lambda d: _get(*path)(d) is not None
+
+
+def _top(kind: str, field: str) -> Callable[[Data], Any]:
+    def fn(d: Data) -> Any:
+        top = _get("processes", kind)(d) or []
+        return top[0].get(field) if top and isinstance(top[0], dict) else None
+
+    return fn
+
+
+def _top_attrs(kind: str) -> Callable[[Data], dict[str, Any] | None]:
+    """The leader's name, pid and user, then the whole top list."""
+
+    def fn(d: Data) -> dict[str, Any] | None:
+        top = [p for p in _get("processes", kind)(d) or [] if isinstance(p, dict)]
+        if not top:
+            return None
+        lead = top[0]
+        return {
+            "process": lead.get("name"),
+            "pid": lead.get("pid"),
+            "user": lead.get("user"),
+            "processes": [
+                {k: p.get(k) for k in ("name", "pid", "user", "cpu", "memory", "state")}
+                for p in top
+            ],
+        }
+
+    return fn
 
 
 def _get(*path: str) -> Callable[[Data], Any]:
@@ -60,7 +147,7 @@ def _pct(key: str, **kw: Any) -> HostvaneSensorDescription:
         translation_key=kw.pop("translation_key", key),
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        suggested_display_precision=1,
+        suggested_display_precision=kw.pop("suggested_display_precision", 1),
         **kw,
     )
 
@@ -146,6 +233,122 @@ HOST_SENSORS: tuple[HostvaneSensorDescription, ...] = (
         translation_key="boot_time",
         value_fn=_boot_time,
         device_class=SensorDeviceClass.TIMESTAMP,
+    ),
+    # Pressure stall information. Absent until the host runs a kernel with
+    # PSI enabled; added then without a reload.
+    *(
+        _pct(
+            f"pressure_{res}{'' if kind == 'some' else '_full'}",
+            value_fn=_get("pressure", res, kind),
+            exists_fn=_has("pressure"),
+            hold_missing=True,
+            entity_registry_enabled_default=kind == "some",
+            suggested_display_precision=2,
+        )
+        for res in ("cpu", "memory", "io")
+        for kind in ("some", "full")
+    ),
+    _rate(
+        "swap_in",
+        _get("vm", "swap_in_bytes_per_s"),
+        exists_fn=lambda d: bool(_get("memory", "swap_total")(d)) and _has("vm")(d),
+        suggested_unit_of_measurement=UnitOfDataRate.KIBIBYTES_PER_SECOND,
+        entity_registry_enabled_default=False,
+    ),
+    _rate(
+        "swap_out",
+        _get("vm", "swap_out_bytes_per_s"),
+        exists_fn=lambda d: bool(_get("memory", "swap_total")(d)) and _has("vm")(d),
+        suggested_unit_of_measurement=UnitOfDataRate.KIBIBYTES_PER_SECOND,
+        entity_registry_enabled_default=False,
+    ),
+    _count(
+        "oom_kills",
+        _get("vm", "oom_kills"),
+        exists_fn=_has("vm"),
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    _count("processes", _get("processes", "total"), exists_fn=_has("processes")),
+    _count(
+        "tasks_running",
+        _get("processes", "running"),
+        exists_fn=_has("processes"),
+        entity_registry_enabled_default=False,
+    ),
+    _count("tasks_blocked", _get("processes", "blocked"), exists_fn=_has("processes")),
+    _count(
+        "zombies",
+        _get("processes", "zombie"),
+        exists_fn=_has("processes"),
+        entity_registry_enabled_default=False,
+    ),
+    _pct(
+        "top_cpu_process",
+        value_fn=_top("top_cpu", "cpu"),
+        exists_fn=_has("processes"),
+        attrs_fn=_top_attrs("top_cpu"),
+        hold_missing=True,
+    ),
+    _bytes(
+        "top_memory_process",
+        _top("top_memory", "memory"),
+        exists_fn=_has("processes"),
+        attrs_fn=_top_attrs("top_memory"),
+        suggested_unit_of_measurement=UnitOfInformation.MEBIBYTES,
+    ),
+    HostvaneSensorDescription(
+        key="clock_offset",
+        translation_key="clock_offset",
+        value_fn=_get("clock", "offset_ms"),
+        exists_fn=_has("clock"),
+        native_unit_of_measurement=UnitOfTime.MILLISECONDS,
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=3,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+    HostvaneSensorDescription(
+        key="clock_max_error",
+        translation_key="clock_max_error",
+        value_fn=_get("clock", "max_error_ms"),
+        exists_fn=_has("clock"),
+        native_unit_of_measurement=UnitOfTime.MILLISECONDS,
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+    ),
+    _pct(
+        "open_files",
+        value_fn=_get("kernel", "open_files_percent"),
+        exists_fn=_has("kernel", "open_files_percent"),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        suggested_display_precision=2,
+    ),
+    _pct(
+        "conntrack",
+        value_fn=_get("kernel", "conntrack_percent"),
+        exists_fn=_has("kernel", "conntrack_percent"),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        suggested_display_precision=2,
+    ),
+    _count(
+        "memory_errors_corrected",
+        _get("kernel", "memory_errors_corrected"),
+        exists_fn=_has("kernel", "memory_errors_corrected"),
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    _count(
+        "memory_errors_uncorrected",
+        _get("kernel", "memory_errors_uncorrected"),
+        exists_fn=_has("kernel", "memory_errors_uncorrected"),
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
 
@@ -236,16 +439,134 @@ def _temp_sensor(item: Data) -> HostvaneSensorDescription:
     )
 
 
+def _finder(
+    section: str, field: str, value: str
+) -> Callable[[str], Callable[[Data], Any]]:
+    """`get(name)` reads `name` from the item of `section` whose `field` is `value`."""
+
+    def get(name: str) -> Callable[[Data], Any]:
+        def fn(d: Data) -> Any:
+            for item in d.get(section) or []:
+                if isinstance(item, dict) and item.get(field) == value:
+                    v: Any = item
+                    for p in name.split("."):
+                        v = v.get(p) if isinstance(v, dict) else None
+                    return v
+            return None
+
+        return fn
+
+    return get
+
+
+def _disk_sensors(name: str) -> list[HostvaneSensorDescription]:
+    g = _finder("disks", "name", name)
+    return [
+        # Off by default: a host has many block devices (every md and dm
+        # device too), and each would write a row per poll. Enable the
+        # ones worth watching.
+        _pct(
+            f"disk_{name}_busy",
+            translation_key="block_busy",
+            value_fn=g("busy_percent"),
+            hold_missing=True,
+            entity_registry_enabled_default=False,
+        ),
+        _rate(
+            f"disk_{name}_read",
+            g("read_bytes_per_s"),
+            translation_key="block_read",
+            entity_registry_enabled_default=False,
+        ),
+        _rate(
+            f"disk_{name}_write",
+            g("write_bytes_per_s"),
+            translation_key="block_write",
+            entity_registry_enabled_default=False,
+        ),
+    ]
+
+
+def _cgroup_sensors(cid: str) -> list[HostvaneSensorDescription]:
+    g = _finder("cgroups", "id", cid)
+    return [
+        _pct(
+            f"cgroup_{cid}_cpu",
+            translation_key="cgroup_cpu",
+            value_fn=g("cpu_percent"),
+            hold_missing=True,
+        ),
+        _bytes(f"cgroup_{cid}_memory", g("memory"), translation_key="cgroup_memory"),
+        _pct(
+            f"cgroup_{cid}_memory_pressure",
+            translation_key="cgroup_memory_pressure",
+            value_fn=g("pressure.memory.some"),
+            hold_missing=True,
+            entity_registry_enabled_default=False,
+            suggested_display_precision=2,
+        ),
+    ]
+
+
+def _gpu_sensors(gid: str) -> list[HostvaneSensorDescription]:
+    g = _finder("gpus", "id", gid)
+    return [
+        _pct(
+            f"gpu_{gid}_utilization",
+            translation_key="gpu_utilization",
+            value_fn=g("utilization"),
+        ),
+        _pct(
+            f"gpu_{gid}_memory",
+            translation_key="gpu_memory",
+            value_fn=g("memory_percent"),
+        ),
+        HostvaneSensorDescription(
+            key=f"gpu_{gid}_temperature",
+            translation_key="gpu_temperature",
+            value_fn=g("temperature"),
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=0,
+        ),
+        HostvaneSensorDescription(
+            key=f"gpu_{gid}_power",
+            translation_key="gpu_power",
+            value_fn=g("power"),
+            native_unit_of_measurement=UnitOfPower.WATT,
+            device_class=SensorDeviceClass.POWER,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=1,
+        ),
+    ]
+
+
+def gpu_label(gpu: Data) -> str:
+    """`NVIDIA GeForce RTX 3050` → `RTX 3050`: short enough for entity names."""
+    name = str(gpu.get("name") or gpu.get("id") or "GPU")
+    for prefix in ("NVIDIA ", "GeForce ", "AMD ", "Radeon "):
+        name = name.removeprefix(prefix)
+    return name or "GPU"
+
+
 def _item_entities(
     coordinator: HostvaneCoordinator, data: Data, seen: set[str]
 ) -> list[SensorEntity]:
-    """Entities for filesystems, interfaces and sensors not created yet."""
+    """Entities for host readings, filesystems, interfaces, sensors, disks,
+    cgroups and GPUs not created yet."""
     out: list[SensorEntity] = []
 
-    def add(desc: HostvaneSensorDescription, placeholders: dict[str, str]) -> None:
+    def add(
+        desc: HostvaneSensorDescription, placeholders: dict[str, str] | None = None
+    ) -> None:
         if desc.key not in seen:
             seen.add(desc.key)
             out.append(HostvaneSensor(coordinator, desc, placeholders))
+
+    for desc in HOST_SENSORS:
+        if desc.exists_fn(data):
+            add(desc)
 
     for fs in data.get("filesystems") or []:
         if isinstance(fs, dict) and fs.get("id"):
@@ -261,6 +582,18 @@ def _item_entities(
                 _temp_sensor(t),
                 {"name": f"{t.get('chip', '')} {t.get('label', '')}".strip()},
             )
+    for d in data.get("disks") or []:
+        if isinstance(d, dict) and d.get("name"):
+            for desc in _disk_sensors(d["name"]):
+                add(desc, {"name": d["name"]})
+    for c in data.get("cgroups") or []:
+        if isinstance(c, dict) and c.get("id"):
+            for desc in _cgroup_sensors(c["id"]):
+                add(desc, {"name": c.get("path") or c["id"]})
+    for g in data.get("gpus") or []:
+        if isinstance(g, dict) and g.get("id"):
+            for desc in _gpu_sensors(g["id"]):
+                add(desc, {"name": gpu_label(g)})
     return out
 
 
@@ -277,10 +610,6 @@ async def async_setup_entry(
         HostvaneStatusSensor(coordinator),
         HostvaneKernelSensor(coordinator),
     ]
-    for desc in HOST_SENSORS:
-        if desc.exists_fn(data):
-            seen.add(desc.key)
-            entities.append(HostvaneSensor(coordinator, desc))
     entities += _item_entities(coordinator, data, seen)
     async_add_entities(entities)
 
@@ -294,35 +623,11 @@ async def async_setup_entry(
     entry.async_on_unload(coordinator.async_add_listener(_add_new))
 
 
-def device_info(coordinator: HostvaneCoordinator) -> DeviceInfo:
-    """One device per host."""
-    info = coordinator.info
-    hw = info.get("hardware") or {}
-    return DeviceInfo(
-        identifiers={(DOMAIN, coordinator.host_id)},
-        name=short_name(info.get("hostname", "")),
-        manufacturer=hw.get("vendor"),
-        model=hw.get("product") or (info.get("os") or {}).get("pretty_name"),
-        sw_version=info.get("kernel"),
-    )
-
-
-class HostvaneEntity(CoordinatorEntity[HostvaneCoordinator]):
-    """Common base: naming and device."""
-
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: HostvaneCoordinator, key: str) -> None:
-        """Bind to the coordinator."""
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{coordinator.host_id}_{key}"
-        self._attr_device_info = device_info(coordinator)
-
-
 class HostvaneSensor(HostvaneEntity, SensorEntity):
     """A reading from the metrics payload."""
 
     entity_description: HostvaneSensorDescription
+    _unrecorded_attributes = frozenset({"process", "pid", "user", "processes"})
 
     def __init__(
         self,
@@ -338,10 +643,14 @@ class HostvaneSensor(HostvaneEntity, SensorEntity):
         self._update_value()
 
     def _update_value(self) -> None:
-        value = self.entity_description.value_fn(self.coordinator.data or {})
-        if value is None and self.entity_description.hold_missing:
+        data = self.coordinator.data or {}
+        desc = self.entity_description
+        value = desc.value_fn(data)
+        if value is None and desc.hold_missing:
             return
         self._attr_native_value = value
+        if desc.attrs_fn is not None:
+            self._attr_extra_state_attributes = desc.attrs_fn(data)
 
     @property
     def available(self) -> bool:

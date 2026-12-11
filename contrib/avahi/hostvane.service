@@ -1,0 +1,14 @@
+<?xml version="1.0" standalone='no'?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<!-- Announces the hostvane agent so Home Assistant can discover it.
+     install.sh fills in the port and this host's id; the id lets HA follow
+     the host to a new address. Pairing still needs the token. -->
+<service-group>
+  <name replace-wildcards="yes">%h</name>
+  <service>
+    <type>_hostvane._tcp</type>
+    <port>@PORT@</port>
+    <txt-record>id=@HOST_ID@</txt-record>
+    <txt-record>api=1</txt-record>
+  </service>
+</service-group>

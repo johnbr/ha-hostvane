@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -193,7 +194,39 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             identifiers={(DOMAIN, self.host_id)},
             sw_version=self.info.get("kernel"),
         )
+        self.update_issues()
         self._save()
+
+    @property
+    def psi_issue_id(self) -> str:
+        """Repair issue for a host without pressure data."""
+        return f"psi_unavailable_{self.config_entry.entry_id}"
+
+    def update_issues(self) -> None:
+        """Raise or clear repairs that follow from the agent's info.
+
+        Pressure (PSI) needs a kernel boot option on some distributions, so
+        it is worth telling the user once; a reboot with it set clears it.
+        """
+        status = self.info.get("pressure_status")
+        if status in (None, "ok"):
+            # None: an agent from before pressure was collected.
+            ir.async_delete_issue(self.hass, DOMAIN, self.psi_issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self.psi_issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="psi_unavailable",
+            translation_placeholders={
+                "host": short_name(self.info.get("hostname", "")),
+                "kernel": str(self.info.get("kernel", "")),
+            },
+            learn_more_url="https://github.com/johnbr/ha-hostvane#pressure-stall-information",
+        )
 
     # ------------------------------------------------------------ events
 

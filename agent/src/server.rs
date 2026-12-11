@@ -163,7 +163,7 @@ pub fn route(api: &Api, req: &Request) -> Response {
             // Deliberately says nothing about the host: it is unauthenticated.
             Response::json(200, &serde_json::json!({ "status": "ok", "api": API_VERSION }))
         }
-        "/v1/info" | "/v1/metrics" | "/v1/events" => {
+        "/v1/info" | "/v1/metrics" | "/v1/events" | "/v1/processes" | "/metrics" => {
             if !get {
                 return method_not_allowed("GET");
             }
@@ -176,6 +176,14 @@ pub fn route(api: &Api, req: &Request) -> Response {
                 Response::json(200, &api.shared.info())
             } else if req.path == "/v1/events" {
                 events(api, req)
+            } else if req.path == "/v1/processes" {
+                processes(api, req)
+            } else if req.path == "/metrics" {
+                if !api.shared.prometheus {
+                    return Response::error(404, "not found (set prometheus = true to serve /metrics)");
+                }
+                let m = api.shared.metrics(window_param(req).unwrap_or(30.0));
+                Response::metrics_text(200, crate::prometheus::render(&m))
             } else {
                 let window = match req.param("window") {
                     None => 30.0,
@@ -189,6 +197,32 @@ pub fn route(api: &Api, req: &Request) -> Response {
         }
         _ => Response::error(404, "not found"),
     }
+}
+
+fn window_param(req: &Request) -> Option<f64> {
+    req.param("window").and_then(|w| w.parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// `GET /v1/processes?sort=cpu|memory&state=D&limit=N`: the last scan.
+fn processes(api: &Api, req: &Request) -> Response {
+    if !api.shared.processes_enabled {
+        return Response::error(404, "process collection is disabled ([processes] enabled = false)");
+    }
+    let sort = req.param("sort").unwrap_or("cpu");
+    if sort != "cpu" && sort != "memory" {
+        return Response::error(400, "sort must be cpu or memory");
+    }
+    let state = match req.param("state") {
+        None => None,
+        Some(s) if s.len() == 1 && s.chars().all(|c| c.is_ascii_alphabetic()) => s.chars().next(),
+        Some(_) => return Response::error(400, "state must be one letter, as in ps (R, S, D, Z, ...)"),
+    };
+    let limit = match req.param("limit").map(str::parse::<usize>) {
+        None => 50,
+        Some(Ok(n)) if n > 0 => n.min(10_000),
+        Some(_) => return Response::error(400, "limit must be a positive number"),
+    };
+    Response::json(200, &api.shared.processes(sort, state, limit))
 }
 
 /// `GET /v1/events?instance=I&since=N&timeout=S`: held open until there is

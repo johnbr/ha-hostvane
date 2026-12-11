@@ -5,6 +5,7 @@ mod config;
 mod control;
 mod events;
 mod http;
+mod prometheus;
 mod server;
 mod state;
 mod util;
@@ -32,6 +33,8 @@ usage:
   hostvane check   [-c FILE]            sample once and print what HA would get
   hostvane notify  suspend|resume       tell HA the host is about to sleep or has
                    [-c FILE]            woken (run by the sleep hook; always exits 0)
+  hostvane id      [-c FILE]            print this host's id (as HA records it)
+  hostvane port    [-c FILE]            print the port HA should use
   hostvane version
 
   -c, --config FILE   default /etc/hostvane/hostvane.toml
@@ -96,11 +99,19 @@ fn main() -> ExitCode {
             notify(&args);
             Ok(())
         }
-        "run" | "pair" | "check" => match Config::load(&args.config, args.explicit_config) {
+        "run" | "pair" | "check" | "id" | "port" => match Config::load(&args.config, args.explicit_config) {
             Err(e) => Err(e),
             Ok(cfg) => match args.cmd.as_str() {
                 "run" => run(cfg),
                 "pair" => pair(&cfg, args.host.as_deref()),
+                "id" => {
+                    println!("{}", collect::system::host_id(&Root::new(&cfg.root), &cfg.state_dir));
+                    Ok(())
+                }
+                "port" => {
+                    println!("{}", port(&cfg));
+                    Ok(())
+                }
                 _ => check(&cfg),
             },
         },
@@ -133,7 +144,7 @@ fn run(cfg: Config) -> Result<(), String> {
     }
     let tls = if cfg.tls { Some(state::tls(&cfg, &identity.hostname, true)?) } else { None };
 
-    let shared = Arc::new(collect::Shared::new(identity, cfg.sample_interval));
+    let shared = Arc::new(shared_for(&cfg, &root, identity, cfg.sample_interval));
     shared.events.push("started", None);
     match control::bind(&cfg.control_socket) {
         Ok(l) => {
@@ -151,7 +162,7 @@ fn run(cfg: Config) -> Result<(), String> {
     // Fill both collectors before the first request can arrive, so /v1/info
     // has an inventory from the start.
     {
-        let mut c = collect::FastCollector::new(root.clone(), cfg.network.clone());
+        let mut c = collect::FastCollector::new(root.clone(), &cfg);
         if let (Some(s), load, mem) = c.sample() {
             collect::record(&shared, s, load, mem);
         }
@@ -173,6 +184,12 @@ fn run(cfg: Config) -> Result<(), String> {
             .stack_size(256 * 1024)
             .spawn(move || collect::slow_loop(sh, slow, interval, &STOP))
             .map_err(|e| format!("spawn slow: {e}"))?;
+    }
+    if cfg.processes.enabled {
+        spawn("procs", collect::proc_loop)?;
+    }
+    if cfg.gpu.enabled {
+        spawn("gpu", collect::gpu_loop)?;
     }
     spawn("fast", |sh, r, c, stop| {
         // The first sample was taken above; start one interval later.
@@ -247,12 +264,7 @@ fn pair(cfg: &Config, host: Option<&str>) -> Result<(), String> {
     } else {
         None
     };
-    let port = cfg
-        .listen
-        .first()
-        .and_then(|a| a.rsplit_once(':'))
-        .and_then(|(_, p)| p.parse().ok())
-        .unwrap_or(config::DEFAULT_PORT);
+    let port = port(cfg);
     let host = match host {
         Some(h) => h.to_string(),
         None => {
@@ -263,10 +275,23 @@ fn pair(cfg: &Config, host: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The port of the first listen address, as HA should dial it.
+fn port(cfg: &Config) -> u16 {
+    cfg.listen
+        .first()
+        .and_then(|a| a.rsplit_once(':'))
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or(config::DEFAULT_PORT)
+}
+
 fn check(cfg: &Config) -> Result<(), String> {
     let root = Root::new(&cfg.root);
-    let shared = collect::Shared::new(collect::identity(&root, &std::env::temp_dir()), 1.0);
-    let mut c = collect::FastCollector::new(root.clone(), cfg.network.clone());
+    let shared = shared_for(cfg, &root, collect::identity(&root, &std::env::temp_dir()), 1.0);
+    let mut c = collect::FastCollector::new(root.clone(), cfg);
+    let mut pc = collect::procs::ProcessCollector::new(root.clone(), cfg.processes.clone());
+    if cfg.processes.enabled {
+        pc.scan();
+    }
     for i in 0..2 {
         if i > 0 {
             std::thread::sleep(std::time::Duration::from_secs(2));
@@ -276,7 +301,24 @@ fn check(cfg: &Config) -> Result<(), String> {
         }
     }
     shared.set_slow(collect::SlowCollector::new(root.clone(), Arc::new(cfg.clone())).collect());
+    if cfg.processes.enabled {
+        shared.set_procs(pc.scan().snapshot);
+    }
+    if cfg.gpu.enabled {
+        let mut g = collect::gpu::GpuCollector::new(root.clone(), cfg.gpu.nvidia_smi.clone());
+        let gpus = g.collect();
+        shared.set_gpu(collect::GpuState { gpus, error: g.error.clone(), updated_mono: Some(util::monotonic()) });
+    }
     let out = serde_json::json!({ "info": shared.info(), "metrics": shared.metrics(2.0) });
     println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     Ok(())
+}
+
+fn shared_for(cfg: &Config, root: &Root, identity: collect::Identity, interval: f64) -> collect::Shared {
+    let mut sh = collect::Shared::new(identity, interval);
+    sh.top = cfg.processes.top;
+    sh.psi_status = collect::psi::status(root);
+    sh.processes_enabled = cfg.processes.enabled;
+    sh.prometheus = cfg.prometheus;
+    sh
 }

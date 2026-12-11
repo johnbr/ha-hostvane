@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HostvaneAuthError, HostvaneClient, HostvaneError
@@ -15,11 +16,12 @@ from .const import (
     CONF_TOKEN,
     DEFAULT_HOLD_ASLEEP,
     DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
     STATE_ASLEEP,
 )
 from .coordinator import HostvaneConfigEntry, HostvaneCoordinator, host_store
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 
 def client_for(hass: HomeAssistant, data: dict) -> HostvaneClient:
@@ -70,6 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> 
     if restore:
         coordinator.restore_asleep(cached)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.update_issues()
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -93,5 +96,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> None:
-    """Forget the cached state of a removed host."""
+    """Forget the cached state and repairs of a removed host."""
     await host_store(hass, entry.entry_id).async_remove()
+    ir.async_delete_issue(hass, DOMAIN, f"psi_unavailable_{entry.entry_id}")

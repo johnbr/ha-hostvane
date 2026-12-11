@@ -33,6 +33,14 @@ pub struct Config {
     pub filesystems: FsConfig,
     pub network: NetConfig,
     pub temperatures: TempConfig,
+    pub disks: DiskConfig,
+    pub processes: ProcConfig,
+    pub cgroups: CgroupConfig,
+    pub services: ServiceConfig,
+    pub gpu: GpuConfig,
+    /// Serve `GET /metrics` in the Prometheus text format (bearer token
+    /// required, like every other route).
+    pub prometheus: bool,
     /// Unix socket the sleep hooks use (`hostvane notify`). The service
     /// manager creates its directory.
     pub control_socket: PathBuf,
@@ -52,6 +60,12 @@ impl Default for Config {
             filesystems: FsConfig::default(),
             network: NetConfig::default(),
             temperatures: TempConfig::default(),
+            disks: DiskConfig::default(),
+            processes: ProcConfig::default(),
+            cgroups: CgroupConfig::default(),
+            services: ServiceConfig::default(),
+            gpu: GpuConfig::default(),
+            prometheus: false,
             control_socket: PathBuf::from("/run/hostvane/control.sock"),
         }
     }
@@ -109,6 +123,121 @@ pub struct TempConfig {
     pub exclude: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DiskConfig {
+    /// Block device globs (`sd*`, `nvme0n1`). Empty means every whole
+    /// device in `/sys/block` that `exclude` doesn't drop.
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl Default for DiskConfig {
+    fn default() -> Self {
+        DiskConfig {
+            include: Vec::new(),
+            exclude: ["loop*", "ram*", "zram*", "nbd*", "sr*", "fd*"].iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+/// How a process is named in the top lists.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ProcNames {
+    /// The kernel's short name (`comm`) only.
+    Comm,
+    /// `comm`, plus the script for interpreters: `hass (python3.14)`.
+    #[default]
+    Interpreters,
+    /// Also report each process's full command line. Off by default:
+    /// command lines can carry passwords (ffmpeg and camera URLs, say).
+    Full,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ProcConfig {
+    pub enabled: bool,
+    /// Seconds between process-table scans.
+    pub interval: f64,
+    /// Length of the top-CPU and top-memory lists in `/v1/metrics`.
+    pub top: usize,
+    /// A task continuously in uninterruptible sleep (D), without a single
+    /// context switch, for this many seconds is reported as hung.
+    pub hung_after: f64,
+    pub names: ProcNames,
+}
+
+impl Default for ProcConfig {
+    fn default() -> Self {
+        ProcConfig { enabled: true, interval: 30.0, top: 5, hung_after: 90.0, names: ProcNames::Interpreters }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CgroupConfig {
+    /// cgroup v2 paths under `/sys/fs/cgroup` to report CPU, memory and
+    /// pressure for. Paths that don't exist are skipped, so the default
+    /// list names the usual container and service roots.
+    pub paths: Vec<String>,
+}
+
+impl Default for CgroupConfig {
+    fn default() -> Self {
+        CgroupConfig {
+            paths: [
+                "docker",
+                "kubepods",
+                "kubepods.slice",
+                "machine.slice",
+                "system.slice",
+                "user.slice",
+                "libpod_parent",
+                "portage",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ServiceConfig {
+    pub enabled: bool,
+    /// Services to watch. Empty means the ones the host starts at boot:
+    /// OpenRC's `default` runlevel, or systemd's `multi-user.target.wants`.
+    pub watch: Vec<String>,
+    /// Globs never watched.
+    pub exclude: Vec<String>,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        ServiceConfig { enabled: true, watch: Vec::new(), exclude: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GpuConfig {
+    pub enabled: bool,
+    /// Seconds between GPU readings. Each NVIDIA reading runs `nvidia-smi`
+    /// (about 15 ms of CPU), so this is slower than the other collectors.
+    pub interval: f64,
+    /// Where `nvidia-smi` is, if not in the usual places.
+    pub nvidia_smi: Option<PathBuf>,
+}
+
+impl Default for GpuConfig {
+    fn default() -> Self {
+        GpuConfig { enabled: true, interval: 60.0, nvidia_smi: None }
+    }
+}
+
 impl Config {
     /// Load `path`. A missing file at the default path means defaults; a
     /// missing file the operator named explicitly is an error.
@@ -133,6 +262,15 @@ impl Config {
         if !(5.0..=600.0).contains(&self.slow_interval) {
             return Err("slow_interval must be between 5 and 600 seconds".into());
         }
+        if !(5.0..=600.0).contains(&self.processes.interval) {
+            return Err("processes.interval must be between 5 and 600 seconds".into());
+        }
+        if self.processes.hung_after < self.processes.interval {
+            return Err("processes.hung_after must be at least processes.interval".into());
+        }
+        if !(10.0..=3600.0).contains(&self.gpu.interval) {
+            return Err("gpu.interval must be between 10 and 3600 seconds".into());
+        }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
             return Err("tls_cert and tls_key must be set together".into());
         }
@@ -150,6 +288,8 @@ mod tests {
         assert_eq!(c.listen, vec!["[::]:9640"]);
         assert!(c.tls);
         assert!(c.filesystems.exclude.iter().any(|e| e.starts_with("/var/lib/kubelet")));
+        assert_eq!(c.processes.names, ProcNames::Interpreters);
+        assert!(!c.prometheus);
     }
 
     #[test]
@@ -167,5 +307,8 @@ mod tests {
         assert!(c.validate().is_err());
         let c = Config { tls_cert: Some("/x".into()), ..Default::default() };
         assert!(c.validate().is_err());
+        let c: Config = toml::from_str("[processes]\nnames = \"full\"\nhung_after = 5\n").unwrap();
+        assert_eq!(c.processes.names, ProcNames::Full);
+        assert!(c.validate().is_err(), "hung_after below the scan interval");
     }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ipaddress import ip_address
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,6 +11,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from custom_components.hostvane.api import HostvaneAuthError, HostvaneConnectionError
 from custom_components.hostvane.const import CONF_FINGERPRINT, CONF_TOKEN, DOMAIN
@@ -150,3 +152,83 @@ async def test_options(
     assert entry.runtime_data.window == 60
     assert entry.runtime_data.hold_asleep is False
     agent.metrics.assert_called_with(60)
+
+
+def _zc(host_id: str | None, address: str = "172.31.0.9") -> ZeroconfServiceInfo:
+    props = {"api": "1"} | ({"id": host_id} if host_id else {})
+    return ZeroconfServiceInfo(
+        ip_address=ip_address(address),
+        ip_addresses=[ip_address("fe80::1"), ip_address(address)],
+        hostname="norm.local.",
+        name="norm._hostvane._tcp.local.",
+        port=9640,
+        type="_hostvane._tcp.local.",
+        properties=props,
+    )
+
+
+async def test_zeroconf_new_host(hass: HomeAssistant, agent: AsyncMock) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(HOST_ID)
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "zeroconf_confirm"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == HOST_ID
+
+
+async def test_zeroconf_pairing_for_another_host(
+    hass: HomeAssistant, agent: AsyncMock
+) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc("f" * 24)
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "wrong_host"}
+
+
+async def test_zeroconf_follows_a_moved_host(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(HOST_ID)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["host"] == "172.31.0.9"
+
+
+async def test_zeroconf_keeps_a_loopback_pairing(
+    hass: HomeAssistant, agent: AsyncMock
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=HOST_ID,
+        data={
+            "host": "127.0.0.1",
+            "port": 9640,
+            CONF_TOKEN: TOKEN,
+            CONF_FINGERPRINT: FP,
+        },
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(HOST_ID)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert entry.data["host"] == "127.0.0.1"
+
+
+async def test_zeroconf_without_id(hass: HomeAssistant, agent: AsyncMock) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(None)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_hostvane"

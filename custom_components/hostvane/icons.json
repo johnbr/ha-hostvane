@@ -75,6 +75,110 @@
       },
       "net_tx_dropped": {
         "default": "mdi:package-variant-remove"
+      },
+      "pressure_cpu": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "pressure_cpu_full": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "pressure_memory": {
+        "default": "mdi:memory"
+      },
+      "pressure_memory_full": {
+        "default": "mdi:memory"
+      },
+      "pressure_io": {
+        "default": "mdi:harddisk"
+      },
+      "pressure_io_full": {
+        "default": "mdi:harddisk"
+      },
+      "swap_in": {
+        "default": "mdi:swap-horizontal"
+      },
+      "swap_out": {
+        "default": "mdi:swap-horizontal"
+      },
+      "oom_kills": {
+        "default": "mdi:skull-outline"
+      },
+      "processes": {
+        "default": "mdi:format-list-numbered"
+      },
+      "tasks_running": {
+        "default": "mdi:run"
+      },
+      "tasks_blocked": {
+        "default": "mdi:timer-sand-paused"
+      },
+      "zombies": {
+        "default": "mdi:grave-stone"
+      },
+      "top_cpu_process": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "top_memory_process": {
+        "default": "mdi:memory"
+      },
+      "clock_offset": {
+        "default": "mdi:clock-outline"
+      },
+      "clock_max_error": {
+        "default": "mdi:clock-alert-outline"
+      },
+      "open_files": {
+        "default": "mdi:file-multiple-outline"
+      },
+      "conntrack": {
+        "default": "mdi:lan-connect"
+      },
+      "memory_errors_corrected": {
+        "default": "mdi:memory"
+      },
+      "memory_errors_uncorrected": {
+        "default": "mdi:memory"
+      },
+      "block_busy": {
+        "default": "mdi:harddisk"
+      },
+      "block_read": {
+        "default": "mdi:harddisk"
+      },
+      "block_write": {
+        "default": "mdi:harddisk"
+      },
+      "cgroup_cpu": {
+        "default": "mdi:cube-outline"
+      },
+      "cgroup_memory": {
+        "default": "mdi:cube-outline"
+      },
+      "cgroup_memory_pressure": {
+        "default": "mdi:cube-outline"
+      },
+      "gpu_utilization": {
+        "default": "mdi:expansion-card"
+      },
+      "gpu_memory": {
+        "default": "mdi:expansion-card"
+      }
+    },
+    "binary_sensor": {
+      "hung_tasks": {
+        "default": "mdi:timer-sand-complete"
+      },
+      "services": {
+        "default": "mdi:cogs"
+      },
+      "clock": {
+        "default": "mdi:clock-check-outline",
+        "state": {
+          "on": "mdi:clock-alert-outline"
+        }
+      },
+      "service": {
+        "default": "mdi:cog"
       }
     }
   }

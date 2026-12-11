@@ -9,12 +9,19 @@
 //! ask for rates over its own window (`?window=30`) and get an exact average
 //! over that span, whoever else is polling.
 
+pub mod cgroup;
 pub mod cpu;
+pub mod disk;
 pub mod fs;
+pub mod gpu;
 pub mod hwmon;
 pub mod mem;
 pub mod net;
+pub mod procs;
+pub mod psi;
+pub mod services;
 pub mod system;
+pub mod vmstat;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +46,10 @@ pub struct FastSample {
     pub wall: f64,
     pub cpu: cpu::CpuTicks,
     pub net: Vec<net::NetCounters>,
+    pub psi: Option<psi::Psi>,
+    pub vm: Option<vmstat::VmStat>,
+    pub disks: Vec<disk::DiskCounters>,
+    pub cgroups: Vec<cgroup::CgCounters>,
 }
 
 #[derive(Debug, Default)]
@@ -54,8 +65,18 @@ pub struct FastState {
 pub struct SlowState {
     pub fs: Vec<fs::FsUsage>,
     pub temps: Vec<hwmon::Temp>,
+    pub services: Option<services::Report>,
+    pub clock: Option<system::Clock>,
+    pub kernel: system::KernelCounters,
     pub updated_mono: Option<f64>,
     pub duration_ms: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct GpuState {
+    pub gpus: Vec<gpu::Gpu>,
+    pub error: Option<String>,
+    pub updated_mono: Option<f64>,
 }
 
 /// Facts that don't change while the agent runs.
@@ -75,8 +96,20 @@ pub struct Shared {
     pub identity: Identity,
     pub interval: f64,
     pub events: Arc<Events>,
+    /// Online CPUs and page size, for per-cgroup CPU and swap rates.
+    pub ncpu: f64,
+    pub page: u64,
+    /// Length of the top-process lists in `/v1/metrics`.
+    pub top: usize,
+    /// `psi::status()` at start: pressure needs a boot option to change.
+    pub psi_status: &'static str,
+    /// Which optional collectors this run has, for `capabilities`.
+    pub processes_enabled: bool,
+    pub prometheus: bool,
     fast: Mutex<FastState>,
     slow: Mutex<SlowState>,
+    procs: Mutex<procs::Snapshot>,
+    gpu: Mutex<GpuState>,
 }
 
 /// A poisoned lock only means a collector panicked mid-update; the data is
@@ -87,11 +120,35 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     pub fn new(identity: Identity, interval: f64) -> Self {
-        Shared { identity, interval, events: Arc::new(Events::new()), fast: Mutex::default(), slow: Mutex::default() }
+        // SAFETY: sysconf has no side effects.
+        let (ncpu, page) = unsafe { (libc::sysconf(libc::_SC_NPROCESSORS_ONLN), libc::sysconf(libc::_SC_PAGESIZE)) };
+        Shared {
+            identity,
+            interval,
+            events: Arc::new(Events::new()),
+            ncpu: if ncpu > 0 { ncpu as f64 } else { 1.0 },
+            page: if page > 0 { page as u64 } else { 4096 },
+            top: 5,
+            psi_status: "unavailable",
+            processes_enabled: false,
+            prometheus: false,
+            fast: Mutex::default(),
+            slow: Mutex::default(),
+            procs: Mutex::default(),
+            gpu: Mutex::default(),
+        }
     }
 
     pub fn set_slow(&self, s: SlowState) {
         *lock(&self.slow) = s;
+    }
+
+    pub fn set_procs(&self, s: procs::Snapshot) {
+        *lock(&self.procs) = s;
+    }
+
+    pub fn set_gpu(&self, s: GpuState) {
+        *lock(&self.gpu) = s;
     }
 
     fn ring_capacity(&self) -> usize {
@@ -102,21 +159,33 @@ impl Shared {
 /// Reads the cheap counters. Buffers are reused between ticks.
 pub struct FastCollector {
     root: Root,
-    cfg: crate::config::NetConfig,
+    net_cfg: crate::config::NetConfig,
+    disk_cfg: crate::config::DiskConfig,
+    cgroup_cfg: Vec<String>,
     buf: String,
-    /// Interface name → reported or not. A per-pod interface lives a few
-    /// minutes, so the cache is dropped at every rescan.
+    /// Interface / disk name → reported or not. A per-pod interface lives a
+    /// few minutes, so the caches are dropped at every rescan.
     wanted: std::collections::HashMap<String, bool>,
+    wanted_disks: std::collections::HashMap<String, bool>,
+    cgroups: Vec<String>,
+    psi: bool,
     scanned: f64,
 }
 
 impl FastCollector {
-    pub fn new(root: Root, cfg: crate::config::NetConfig) -> Self {
+    pub fn new(root: Root, cfg: &Config) -> Self {
+        let cgroups = cgroup::discover(&root, &cfg.cgroups.paths);
+        let psi = root.path("/proc/pressure/cpu").exists();
         FastCollector {
             root,
-            cfg,
+            net_cfg: cfg.network.clone(),
+            disk_cfg: cfg.disks.clone(),
+            cgroup_cfg: cfg.cgroups.paths.clone(),
             buf: String::with_capacity(8192),
             wanted: std::collections::HashMap::new(),
+            wanted_disks: std::collections::HashMap::new(),
+            cgroups,
+            psi,
             scanned: monotonic(),
         }
     }
@@ -125,8 +194,17 @@ impl FastCollector {
         if let Some(&w) = self.wanted.get(name) {
             return w;
         }
-        let w = net::wanted(&self.root, &self.cfg, name);
+        let w = net::wanted(&self.root, &self.net_cfg, name);
         self.wanted.insert(name.to_string(), w);
+        w
+    }
+
+    fn wanted_disk(&mut self, name: &str) -> bool {
+        if let Some(&w) = self.wanted_disks.get(name) {
+            return w;
+        }
+        let w = disk::wanted(&self.root, &self.disk_cfg, name);
+        self.wanted_disks.insert(name.to_string(), w);
         w
     }
 
@@ -135,6 +213,8 @@ impl FastCollector {
         let boot = boottime();
         if mono - self.scanned > RESCAN_SECS {
             self.wanted.clear();
+            self.wanted_disks.clear();
+            self.cgroups = cgroup::discover(&self.root, &self.cgroup_cfg);
             self.scanned = mono;
         }
         let stat = self.root.read_into("/proc/stat", &mut self.buf).ok().and_then(|_| cpu::parse_stat(&self.buf));
@@ -148,7 +228,22 @@ impl FastCollector {
         let load = self.root.read_into("/proc/loadavg", &mut self.buf).ok().and_then(|_| mem::parse_loadavg(&self.buf));
         let meminfo =
             self.root.read_into("/proc/meminfo", &mut self.buf).ok().and_then(|_| mem::parse_meminfo(&self.buf));
-        let sample = stat.map(|s| FastSample { mono, boot, wall: wall(), cpu: s.cpu, net });
+        let disks = match self.root.read_into("/proc/diskstats", &mut self.buf) {
+            Ok(()) => {
+                let all = disk::parse(&self.buf);
+                all.into_iter().filter(|d| self.wanted_disk(&d.name)).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        let vm = self.root.read_into("/proc/vmstat", &mut self.buf).ok().and_then(|_| vmstat::parse(&self.buf));
+        let psi = if self.psi { psi::read(&self.root, "/proc/pressure", "", &mut self.buf) } else { None };
+        let cgroups = {
+            let paths = std::mem::take(&mut self.cgroups);
+            let v = paths.iter().filter_map(|p| cgroup::read(&self.root, p, &mut self.buf)).collect();
+            self.cgroups = paths;
+            v
+        };
+        let sample = stat.map(|s| FastSample { mono, boot, wall: wall(), cpu: s.cpu, net, psi, vm, disks, cgroups });
         (sample, load, meminfo)
     }
 }
@@ -191,7 +286,7 @@ pub fn record(shared: &Shared, sample: FastSample, load: Option<mem::LoadAvg>, m
 }
 
 pub fn fast_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'static AtomicBool) {
-    let mut c = FastCollector::new(root, cfg.network.clone());
+    let mut c = FastCollector::new(root, &cfg);
     let period = Duration::from_secs_f64(cfg.sample_interval);
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
@@ -226,12 +321,14 @@ pub struct SlowCollector {
     cfg: Arc<Config>,
     mounts: Vec<fs::Mount>,
     sensors: Vec<hwmon::Sensor>,
+    services: services::ServiceCollector,
     scanned: Option<f64>,
 }
 
 impl SlowCollector {
     pub fn new(root: Root, cfg: Arc<Config>) -> Self {
-        SlowCollector { root, cfg, mounts: Vec::new(), sensors: Vec::new(), scanned: None }
+        let services = services::ServiceCollector::new(root.clone(), cfg.services.clone());
+        SlowCollector { root, cfg, mounts: Vec::new(), sensors: Vec::new(), services, scanned: None }
     }
 
     fn rescan(&mut self) {
@@ -256,6 +353,9 @@ impl SlowCollector {
         SlowState {
             fs,
             temps,
+            services: self.services.collect(),
+            clock: system::clock(),
+            kernel: system::kernel_counters(&self.root),
             updated_mono: Some(monotonic()),
             duration_ms: round(t0.elapsed().as_secs_f64() * 1000.0, 2),
         }
@@ -268,6 +368,37 @@ pub fn slow_loop(shared: Arc<Shared>, mut c: SlowCollector, interval: f64, stop:
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(period);
         shared.set_slow(c.collect());
+    }
+}
+
+/// Process scans on their own thread: a blocked `/proc/<pid>` read stalls
+/// only this.
+pub fn proc_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'static AtomicBool) {
+    let mut c = procs::ProcessCollector::new(root, cfg.processes.clone());
+    let period = Duration::from_secs_f64(cfg.processes.interval);
+    while !stop.load(Ordering::Relaxed) {
+        let r = c.scan();
+        for h in &r.newly_hung {
+            let what = match &h.thread {
+                Some(t) => format!("{} ({}), thread {t} ({})", h.name, h.pid, h.tid),
+                None => format!("{} ({})", h.name, h.pid),
+            };
+            log!("WARN", "hung task: {what}, in D for {:.0} s", h.seconds);
+            shared.events.push("hung_task", Some(what));
+        }
+        shared.set_procs(r.snapshot);
+        std::thread::sleep(period);
+    }
+}
+
+/// GPUs on their own thread: a wedged driver can block a reading.
+pub fn gpu_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'static AtomicBool) {
+    let mut c = gpu::GpuCollector::new(root, cfg.gpu.nvidia_smi.clone());
+    let period = Duration::from_secs_f64(cfg.gpu.interval);
+    while !stop.load(Ordering::Relaxed) {
+        let gpus = c.collect();
+        shared.set_gpu(GpuState { gpus, error: c.error.clone(), updated_mono: Some(monotonic()) });
+        std::thread::sleep(period);
     }
 }
 
@@ -306,6 +437,11 @@ pub struct Collectors {
     pub fast_age: Option<f64>,
     pub slow_age: Option<f64>,
     pub slow_duration_ms: f64,
+    pub process_age: Option<f64>,
+    pub process_duration_ms: f64,
+    pub gpu_age: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_error: Option<String>,
 }
 
 /// This run of the agent: `instance` changes on every start, so a client can
@@ -332,6 +468,17 @@ pub struct Metrics {
     pub filesystems: Vec<fs::FsUsage>,
     pub network: Vec<NetRate>,
     pub temperatures: Vec<hwmon::Temp>,
+    /// `null` when the kernel has no pressure data (see `pressure_status`
+    /// in `/v1/info`).
+    pub pressure: Option<psi::Pressure>,
+    pub vm: Option<vmstat::VmReport>,
+    pub disks: Vec<disk::DiskRate>,
+    pub cgroups: Vec<cgroup::CgroupReport>,
+    pub processes: Option<procs::Summary>,
+    pub services: Option<services::Report>,
+    pub gpus: Vec<gpu::Gpu>,
+    pub clock: Option<system::Clock>,
+    pub kernel: system::KernelCounters,
     pub uptime: Uptime,
     pub suspend: Suspend,
     pub collectors: Collectors,
@@ -358,11 +505,36 @@ impl Shared {
     pub fn metrics(&self, window: f64) -> Metrics {
         let window = window.clamp(self.interval, MAX_WINDOW);
         let now = monotonic();
-        let (cpu, net, span, load, memory, fast_age, suspend) = {
+        let (cpu, net, span, load, memory, fast_age, suspend, pressure, vm, disks, cgroups) = {
             let st = lock(&self.fast);
             let picked = pick(&st.ring, window);
             let span = picked.map(|(a, b)| round(b.mono - a.mono, 1));
+            let dt = picked.map(|(a, b)| b.mono - a.mono).unwrap_or(0.0);
             let cpu = picked.and_then(|(a, b)| cpu::usage(&a.cpu, &b.cpu));
+            let pressure = picked.and_then(|(a, b)| psi::rates(a.psi.as_ref()?, b.psi.as_ref()?, dt));
+            let newest = st.ring.back();
+            let vm = newest
+                .and_then(|n| n.vm.as_ref())
+                .map(|v| vmstat::report(picked.and_then(|(a, _)| a.vm.as_ref()), v, dt, self.page));
+            let disks = newest
+                .map(|n| {
+                    n.disks
+                        .iter()
+                        .map(|d| disk::rate(picked.and_then(|(a, _)| a.disks.iter().find(|o| o.name == d.name)), d, dt))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cgroups = newest
+                .map(|n| {
+                    n.cgroups
+                        .iter()
+                        .map(|c| {
+                            let base = picked.and_then(|(a, _)| a.cgroups.iter().find(|o| o.path == c.path));
+                            cgroup::report(base, c, dt, self.ncpu)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let net = match st.ring.back() {
                 None => Vec::new(),
                 Some(newest) => newest
@@ -392,11 +564,31 @@ impl Shared {
                 st.mem.map(|m| m.report()),
                 fast_age,
                 Suspend { count: st.suspends, last_resume: st.last_resume, pending: false },
+                pressure,
+                vm,
+                disks,
+                cgroups,
             )
         };
-        let (filesystems, temperatures, slow_age, slow_duration_ms) = {
+        let (filesystems, temperatures, services, clock, kernel, slow_age, slow_duration_ms) = {
             let st = lock(&self.slow);
-            (st.fs.clone(), st.temps.clone(), st.updated_mono.map(|t| round(now - t, 1)), st.duration_ms)
+            (
+                st.fs.clone(),
+                st.temps.clone(),
+                st.services.clone(),
+                st.clock,
+                st.kernel,
+                st.updated_mono.map(|t| round(now - t, 1)),
+                st.duration_ms,
+            )
+        };
+        let (processes, process_age, process_duration_ms) = {
+            let p = lock(&self.procs);
+            (p.updated_mono.map(|_| p.summary(self.top)), p.updated_mono.map(|t| round(now - t, 1)), p.duration_ms)
+        };
+        let (gpus, gpu_age, gpu_error) = {
+            let g = lock(&self.gpu);
+            (g.gpus.clone(), g.updated_mono.map(|t| round(now - t, 1)), g.error.clone())
         };
         Metrics {
             api: API_VERSION,
@@ -411,9 +603,43 @@ impl Shared {
             filesystems,
             network: net,
             temperatures,
+            pressure,
+            vm,
+            disks,
+            cgroups,
+            processes,
+            services,
+            gpus,
+            clock,
+            kernel,
             uptime: Uptime { boot_time: self.identity.boot_time, seconds: round(boottime(), 0) },
             suspend: Suspend { pending: self.events.suspending(), ..suspend },
-            collectors: Collectors { fast_age, slow_age, slow_duration_ms },
+            collectors: Collectors {
+                fast_age,
+                slow_age,
+                slow_duration_ms,
+                process_age,
+                process_duration_ms,
+                gpu_age,
+                gpu_error,
+            },
+        }
+    }
+
+    /// `/v1/processes`: the last scan's table, filtered and sorted.
+    pub fn processes(&self, sort: &str, state: Option<char>, limit: usize) -> ProcessList {
+        let p = lock(&self.procs);
+        let mut v: Vec<procs::Process> =
+            p.processes.iter().filter(|r| state.is_none_or(|s| r.state == s)).cloned().collect();
+        if sort == "memory" {
+            v.sort_by_key(|p| std::cmp::Reverse(p.memory));
+        }
+        v.truncate(limit);
+        ProcessList {
+            age: p.updated_mono.map(|t| round(monotonic() - t, 1)),
+            cpu_window: p.cpu_window,
+            hung: p.hung.clone(),
+            processes: v,
         }
     }
 
@@ -427,7 +653,27 @@ impl Shared {
             let names = st.ring.back().map(|s| s.net.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
             (names, st.mem.map(|m| m.total))
         };
-        let (filesystems, temperatures) = {
+        let (disks, cgroups) = {
+            let st = lock(&self.fast);
+            st.ring
+                .back()
+                .map(|s| {
+                    (
+                        s.disks.iter().map(|d| d.name.clone()).collect(),
+                        s.cgroups
+                            .iter()
+                            .map(|c| CgroupItem { id: cgroup::id(&c.path), path: c.path.clone() })
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let gpus: Vec<GpuItem> = lock(&self.gpu)
+            .gpus
+            .iter()
+            .map(|g| GpuItem { id: g.id.clone(), vendor: g.vendor, name: g.name.clone() })
+            .collect();
+        let (filesystems, temperatures, services) = {
             let st = lock(&self.slow);
             (
                 st.fs
@@ -443,26 +689,49 @@ impl Shared {
                     .iter()
                     .map(|t| TempItem { id: t.id.clone(), chip: t.chip.clone(), label: t.label.clone(), cpu: t.cpu })
                     .collect(),
+                st.services.as_ref().map(|r| r.services.iter().map(|s| s.name.clone()).collect()).unwrap_or_default(),
             )
         };
+        let mut capabilities = vec![
+            "cpu",
+            "load",
+            "memory",
+            "filesystems",
+            "network",
+            "temperatures",
+            "uptime",
+            "suspend",
+            "events",
+            "disks",
+            "vm",
+            "clock",
+            "cgroups",
+        ];
+        if self.psi_status == "ok" {
+            capabilities.push("pressure");
+        }
+        if self.processes_enabled {
+            capabilities.push("processes");
+        }
+        if lock(&self.slow).services.is_some() {
+            capabilities.push("services");
+        }
+        if !gpus.is_empty() {
+            capabilities.push("gpu");
+        }
+        if self.prometheus {
+            capabilities.push("prometheus");
+        }
         Info {
             api: API_VERSION,
             agent_version: env!("CARGO_PKG_VERSION"),
             agent: self.agent_run(),
             identity: self.identity.clone(),
             memory_total,
-            capabilities: vec![
-                "cpu",
-                "load",
-                "memory",
-                "filesystems",
-                "network",
-                "temperatures",
-                "uptime",
-                "suspend",
-                "events",
-            ],
-            inventory: Inventory { filesystems, network, temperatures },
+            cpus: self.ncpu as u32,
+            pressure_status: self.psi_status,
+            capabilities,
+            inventory: Inventory { filesystems, network, temperatures, disks, cgroups, gpus, services },
         }
     }
 }
@@ -484,10 +753,35 @@ pub struct TempItem {
 }
 
 #[derive(Debug, Serialize)]
+pub struct CgroupItem {
+    pub id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GpuItem {
+    pub id: String,
+    pub vendor: &'static str,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Inventory {
     pub filesystems: Vec<FsItem>,
     pub network: Vec<String>,
     pub temperatures: Vec<TempItem>,
+    pub disks: Vec<String>,
+    pub cgroups: Vec<CgroupItem>,
+    pub gpus: Vec<GpuItem>,
+    pub services: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessList {
+    pub age: Option<f64>,
+    pub cpu_window: Option<f64>,
+    pub hung: Vec<procs::Hung>,
+    pub processes: Vec<procs::Process>,
 }
 
 #[derive(Debug, Serialize)]
@@ -498,6 +792,10 @@ pub struct Info {
     #[serde(flatten)]
     pub identity: Identity,
     pub memory_total: Option<u64>,
+    pub cpus: u32,
+    /// `ok`, `disabled` (booted with psi=0) or `unavailable` (no PSI in
+    /// this kernel, or `CONFIG_PSI_DEFAULT_DISABLED` without `psi=1`).
+    pub pressure_status: &'static str,
     pub capabilities: Vec<&'static str>,
     pub inventory: Inventory,
 }
@@ -545,6 +843,10 @@ mod tests {
             wall: 1000.0 + boot,
             cpu: cpu::CpuTicks { user: busy, idle, ..Default::default() },
             net: vec![net::NetCounters { name: "eth0".into(), rx_bytes: rx, ..Default::default() }],
+            psi: Some(psi::Psi { io: psi::Stall { some: mono as u64 * 100_000, full: 0 }, ..Default::default() }),
+            vm: None,
+            disks: vec![disk::DiskCounters { name: "sda".into(), io_ticks: mono as u64 * 500, ..Default::default() }],
+            cgroups: Vec::new(),
         }
     }
 
@@ -560,6 +862,9 @@ mod tests {
         assert_eq!(m.window, Some(30.0));
         assert_eq!(m.cpu.unwrap().usage, 10.0);
         assert_eq!(m.network[0].rx_bytes_per_s, Some(1000.0));
+        // 0.1 s of io stall per second; 500 ms of 1000 busy.
+        assert_eq!(m.pressure.unwrap().io.some, 10.0);
+        assert_eq!(m.disks[0].busy_percent, Some(50.0));
         // Asking for more than exists gives the oldest sample.
         let m = sh.metrics(900.0);
         assert_eq!(m.window, Some(95.0));
@@ -607,7 +912,7 @@ mod bench {
     fn bench_samplers() {
         let root = Root::new("/");
         let cfg = Config::default();
-        let mut c = FastCollector::new(root.clone(), cfg.network.clone());
+        let mut c = FastCollector::new(root.clone(), &cfg);
         let n = 2000;
         let t = std::time::Instant::now();
         for _ in 0..n {
@@ -642,7 +947,14 @@ mod bench {
         }
         println!("hwmon: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / 20.0);
         let mut buf = String::new();
-        for f in ["/proc/stat", "/proc/net/dev", "/proc/meminfo", "/proc/loadavg"] {
+        let mut pc = procs::ProcessCollector::new(root.clone(), cfg.processes.clone());
+        pc.scan();
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(pc.scan());
+        }
+        println!("process scan: {:.1} us", t.elapsed().as_secs_f64() * 1e6 / 10.0);
+        for f in ["/proc/stat", "/proc/net/dev", "/proc/meminfo", "/proc/loadavg", "/proc/diskstats", "/proc/vmstat"] {
             let t = std::time::Instant::now();
             for _ in 0..n {
                 root.read_into(f, &mut buf).unwrap();

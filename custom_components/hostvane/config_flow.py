@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from ipaddress import ip_address
 from typing import Any
 
 import probatio
@@ -25,6 +26,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .api import HostvaneAuthError, HostvaneClient, HostvaneError
 from .const import (
@@ -56,6 +58,8 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
     """Pair with one agent."""
 
     VERSION = 1
+
+    _discovered_name: str | None = None
 
     @staticmethod
     @callback
@@ -107,6 +111,54 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="user", data_schema=PAIRING_SCHEMA, errors=errors
+        )
+
+    async def async_step_zeroconf(
+        self, discovery_info: ZeroconfServiceInfo
+    ) -> ConfigFlowResult:
+        """An agent announced itself over mDNS (`_hostvane._tcp`)."""
+        host_id = discovery_info.properties.get("id")
+        if not host_id:
+            return self.async_abort(reason="not_hostvane")
+        await self.async_set_unique_id(host_id)
+        address = next(
+            (a for a in discovery_info.ip_addresses if a.version == 4),
+            discovery_info.ip_address,
+        )
+        # A paired host that moved: follow it, unless it was paired over
+        # loopback (HA on the same machine), which outlives any address.
+        for entry in self._async_current_entries(include_ignore=False):
+            if entry.unique_id == host_id and _is_loopback(entry.data.get(CONF_HOST)):
+                return self.async_abort(reason="already_configured")
+        self._abort_if_unique_id_configured(
+            updates={CONF_HOST: str(address), CONF_PORT: discovery_info.port}
+        )
+        self._discovered_name = short_name(
+            discovery_info.hostname.removesuffix(".local.")
+        )
+        self.context["title_placeholders"] = {"name": self._discovered_name}
+        return await self.async_step_zeroconf_confirm()
+
+    async def async_step_zeroconf_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Discovered: the pairing string is still needed for the token."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data, info, errors = await self._validate(user_input[CONF_PAIRING])
+            if data and info:
+                if info["host_id"] != self.unique_id:
+                    errors = {"base": "wrong_host"}
+                else:
+                    return self.async_create_entry(
+                        title=short_name(info.get("hostname", "")) or data[CONF_HOST],
+                        data=data,
+                    )
+        return self.async_show_form(
+            step_id="zeroconf_confirm",
+            data_schema=PAIRING_SCHEMA,
+            errors=errors,
+            description_placeholders={"name": self._discovered_name or ""},
         )
 
     async def async_step_reauth(
@@ -181,3 +233,12 @@ class HostvaneOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
+
+
+def _is_loopback(host: Any) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(str(host).strip("[]")).is_loopback
+    except ValueError:
+        return False

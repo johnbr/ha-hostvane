@@ -4,7 +4,7 @@ A tiny Linux host-metrics agent and a Home Assistant integration to read it.
 
 The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It reads `/proc` and `/sys` directly and serves a small JSON API over TLS 1.3. That TLS includes the X25519MLKEM768 post-quantum hybrid. Home Assistant polls the API, pinning the agent's certificate and authenticating with a token.
 
-> **Status:** early development. The agent API is at v1. The integration covers the readings below and tells a sleeping host from a dead one; the extras are in progress.
+> **Status:** early development. The agent API is at v1.
 
 ## What it reports
 
@@ -16,8 +16,26 @@ The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It r
 - Every hwmon temperature, with the CPU package reading marked.
 - Boot time and uptime.
 - Suspend and resume, start and shutdown, pushed to Home Assistant as they happen. A machine that sleeps is told apart from one that died, and no rate is ever averaged across a sleep.
+- The top processes by CPU and by memory, with their users, and counts of running, blocked (D) and zombie tasks. Interpreters are named by what they run: `hass (python3.14)`.
+- **Hung tasks:** any task stuck in uninterruptible sleep, without a single context switch, for 90 s. It is announced to Home Assistant at once, without waiting for the next poll. This works on kernels built without `CONFIG_DETECT_HUNG_TASK`.
+- Pressure stall information (CPU, memory and I/O), see [below](#pressure-stall-information).
+- Swap-in and swap-out traffic, major faults and OOM kills.
+- Busy time and throughput for each whole disk, including md and dm devices.
+- CPU, memory and memory pressure of chosen cgroups: Docker, Kubernetes, or a single service.
+- Whether each service that starts at boot is running, from OpenRC's or systemd's own files. Under OpenRC, a supervised daemon that died is reported as `crashed`.
+- NVIDIA and AMD GPUs: utilization, memory, temperature and power.
+- Clock synchronization as the kernel sees it (`adjtimex`). Also, as diagnostics: open files, the conntrack table and EDAC memory errors.
+- Optionally, all of it in the Prometheus text format at `/metrics`.
 
-Planned: top processes and hung-task (D-state) detection, pressure stall information, swap and OOM activity, disk I/O, NVIDIA/AMD GPUs, service and cgroup status, clock sync, and a Prometheus endpoint.
+The process scan, the GPU reading and everything else each run on their own thread. A read that blocks in the kernel, for example a wedged GPU driver or a hung NFS mount, stalls only that collector, and the API keeps answering. The agent never reads a command line (`/proc/<pid>/cmdline`, the read that takes the process's memory lock) for a task in D state or a kernel thread.
+
+### Pressure stall information
+
+PSI tells you how much of the time work was waiting for CPU, memory or I/O. It is often a better health signal than usage. Most distribution kernels have it. Kernels built with `CONFIG_PSI_DEFAULT_DISABLED=y`, Gentoo's default among them, switch it off unless the kernel command line includes `psi=1`. Without PSI the agent reports `"pressure_status": "unavailable"`, and Home Assistant shows a repair notice for that host. After a reboot with `psi=1`, the pressure sensors appear on their own.
+
+### GPUs
+
+AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once a minute by default. Loading NVML into the agent would cost about 22 MB of memory that is never given back, and each `nvidia-smi` run takes about 15 ms of CPU. The agent's user needs the group that owns `/dev/nvidiactl`, usually `video`; `install.sh` adds it. If `nvidia-smi` hangs in a wedged driver, the agent keeps the stuck process and starts no others until it exits.
 
 ## Install the agent
 
@@ -88,8 +106,14 @@ If the agent's state directory is wiped, the token and certificate change, and H
 Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) lists them all with their defaults. The usual ones are:
 
 - `listen`: default `[::]:9640`.
-- Filesystem and interface include/exclude globs.
+- Filesystem, interface and disk include/exclude globs.
 - Sampling intervals.
+- `[cgroups] paths`: which cgroups to report, for example `openrc.postgresql-18` or `system.slice/nginx.service`.
+- `[services] watch`: which services to watch, if not the ones that start at boot.
+- `[processes] names = "full"` to report full command lines. This is off by default, because command lines can carry passwords.
+- `prometheus = true` to serve `/metrics`.
+
+Where avahi is installed, `install.sh` also announces the agent over mDNS as `_hostvane._tcp`. Home Assistant then offers the host for setup, and follows it to a new address if DHCP moves it. Pairing still needs the pairing string.
 
 ## API
 
@@ -100,7 +124,9 @@ All responses are JSON. Every route except `/v1/health` needs an `Authorization:
 | `GET /v1/health` | `{"status":"ok","api":1}`: nothing about the host |
 | `GET /v1/info` | Identity (hostname, OS, kernel, hardware, boot id) and the inventory of filesystems, interfaces and temperature sensors |
 | `GET /v1/metrics?window=30` | Every reading. Rates are averaged over `window` seconds (5–900) |
-| `GET /v1/events?instance=I&since=N&timeout=55` | Long-poll. Answers as soon as there is an event newer than `since`, or after `timeout` seconds (at most 120). Events are `started`, `stopping` (with `reason`: `reboot`, `shutdown` or `service`), `suspend` and `resume` (with `slept`). A missing or old `instance` means the agent restarted since: the answer is marked `reset` and carries every event it still holds. `suspending` is true between a suspend announcement and the actual sleep. |
+| `GET /v1/processes?sort=cpu\|memory&state=D&limit=50` | The last process scan: every process (or those in one state), plus the hung tasks |
+| `GET /metrics` | Prometheus text format, when `prometheus = true` |
+| `GET /v1/events?instance=I&since=N&timeout=55` | Long-poll. Answers as soon as there is an event newer than `since`, or after `timeout` seconds (at most 120). Events are `started`, `stopping` (with `reason`: `reboot`, `shutdown` or `service`), `suspend`, `resume` (with `slept`) and `hung_task` (with the task in `reason`). A missing or old `instance` means the agent restarted since: the answer is marked `reset` and carries every event it still holds. `suspending` is true between a suspend announcement and the actual sleep. |
 
 ```sh
 curl --cacert /var/lib/hostvane/cert.pem -H "Authorization: Bearer $(sudo cat /var/lib/hostvane/token)" \

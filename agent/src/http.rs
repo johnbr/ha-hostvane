@@ -181,6 +181,17 @@ impl Response {
         Response { status, content_type: "application/json", body, headers: Vec::new(), delivers: None }
     }
 
+    /// Prometheus text exposition format.
+    pub fn metrics_text(status: u16, body: String) -> Response {
+        Response {
+            status,
+            content_type: "text/plain; version=0.0.4; charset=utf-8",
+            body: body.into_bytes(),
+            headers: Vec::new(),
+            delivers: None,
+        }
+    }
+
     pub fn error(status: u16, msg: &str) -> Response {
         Response::json(status, &serde_json::json!({ "error": msg }))
     }

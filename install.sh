@@ -73,6 +73,7 @@ uninstall() {
     for d in /usr/lib/systemd/system-sleep /usr/lib/elogind/system-sleep /lib/elogind/system-sleep /lib64/elogind/system-sleep; do
         rm -f "$d/hostvane"
     done
+    rm -f /etc/avahi/services/hostvane.service
     if [ "$purge" = 1 ]; then
         rm -f /etc/conf.d/hostvane
         rm -rf "$CONF_DIR" "$STATE_DIR"
@@ -142,6 +143,38 @@ done
 if [ -z "${hook_installed:-}" ] && [ -d /run/systemd/system ]; then
     install -d -m 0755 /usr/lib/systemd/system-sleep
     install -m 0755 "$(contrib sleep/hostvane)" /usr/lib/systemd/system-sleep/hostvane
+fi
+
+# GPU readings: nvidia-smi needs the group that owns /dev/nvidiactl
+# (usually video).
+if [ -e /dev/nvidiactl ]; then
+    gpu_group=$(stat -c %G /dev/nvidiactl)
+    if [ "$gpu_group" != root ] && ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$gpu_group"; then
+        if command -v usermod >/dev/null 2>&1; then
+            usermod -a -G "$gpu_group" "$USER_NAME"
+        else
+            addgroup "$USER_NAME" "$gpu_group"
+        fi
+        gpu_restart=1
+    fi
+fi
+
+# Discovery: announce the agent over mDNS where avahi is installed.
+if [ -d /etc/avahi/services ]; then
+    port=$("$BIN_DIR/hostvane" port -c "$CONF_DIR/hostvane.toml" 2>/dev/null || echo 9640)
+    host_id=$("$BIN_DIR/hostvane" id -c "$CONF_DIR/hostvane.toml" 2>/dev/null || true)
+    if [ -n "$host_id" ]; then
+        sed -e "s/@PORT@/$port/" -e "s/@HOST_ID@/$host_id/" "$(contrib avahi/hostvane.service)" \
+            >/etc/avahi/services/hostvane.service
+        chmod 0644 /etc/avahi/services/hostvane.service
+    fi
+fi
+
+if [ -n "${gpu_restart:-}" ]; then
+    case $(init_system) in
+    systemd) systemctl restart hostvane ;;
+    openrc) rc-service hostvane restart ;;
+    esac
 fi
 
 i=0

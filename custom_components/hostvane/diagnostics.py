@@ -11,6 +11,9 @@ from .const import CONF_TOKEN
 from .coordinator import HostvaneConfigEntry
 
 TO_REDACT = {CONF_TOKEN}
+# Full command lines (only with the agent's `names = "full"`) can carry
+# passwords; diagnostics get attached to public issues.
+METRICS_REDACT = {"command"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -24,5 +27,5 @@ async def async_get_config_entry_diagnostics(
         "state": coordinator.state,
         "state_since": coordinator.state_since.isoformat(),
         "info": coordinator.info,
-        "metrics": coordinator.data,
+        "metrics": async_redact_data(coordinator.data or {}, METRICS_REDACT),
     }

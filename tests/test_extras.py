@@ -1,0 +1,227 @@
+"""Processes, hung tasks, pressure, disks, cgroups, GPUs, services, clock."""
+
+from __future__ import annotations
+
+import copy
+from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+from freezegun.api import FrozenDateTimeFactory
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+
+from custom_components.hostvane.const import DOMAIN
+
+from .conftest import INFO, METRICS
+
+TOP = [
+    {
+        "pid": 10,
+        "name": "homeassistant (python3.14)",
+        "user": "homeassistant",
+        "state": "S",
+        "cpu": 4.3,
+        "memory": 1_300_000_000,
+        "threads": 67,
+    },
+    {
+        "pid": 11,
+        "name": "go2rtc",
+        "user": "go2rtc",
+        "state": "S",
+        "cpu": 2.0,
+        "memory": 70_000_000,
+        "threads": 15,
+    },
+]
+
+EXTRA: dict[str, Any] = {
+    "pressure": {
+        "cpu": {"some": 1.5, "full": 0.0},
+        "memory": {"some": 0.25, "full": 0.1},
+        "io": {"some": 3.0, "full": 1.0},
+    },
+    "vm": {
+        "swap_in_bytes_per_s": 0.0,
+        "swap_out_bytes_per_s": 4096.0,
+        "major_faults_per_s": 1.0,
+        "oom_kills": 2,
+    },
+    "disks": [
+        {
+            "name": "sda",
+            "busy_percent": 12.5,
+            "read_bytes_per_s": 1e6,
+            "write_bytes_per_s": 0.0,
+        }
+    ],
+    "cgroups": [
+        {
+            "id": "kubepods",
+            "path": "kubepods",
+            "cpu_percent": 6.9,
+            "memory": 4_300_000_000,
+            "memory_max": None,
+            "oom_kills": 0,
+            "pressure": None,
+        }
+    ],
+    "processes": {
+        "total": 470,
+        "threads": 1500,
+        "running": 3,
+        "blocked": 0,
+        "zombie": 0,
+        "top_cpu": TOP,
+        "top_memory": TOP,
+        "hung": [],
+    },
+    "services": {
+        "manager": "openrc",
+        "services": [
+            {"name": "sshd", "state": "running"},
+            {"name": "nginx", "state": "running"},
+        ],
+    },
+    "gpus": [
+        {
+            "id": "gpu0",
+            "vendor": "nvidia",
+            "name": "NVIDIA GeForce RTX 3050",
+            "utilization": 7.0,
+            "memory_percent": 22.6,
+            "temperature": 52.0,
+            "power": 34.8,
+        }
+    ],
+    "clock": {
+        "synced": True,
+        "offset_ms": 0.0,
+        "est_error_ms": 4.0,
+        "max_error_ms": 60.0,
+    },
+    "kernel": {
+        "open_files_percent": 0.3,
+        "conntrack_percent": 1.2,
+        "memory_errors_corrected": 0,
+        "memory_errors_uncorrected": 0,
+    },
+}
+
+
+def _metrics(**changes: Any) -> dict[str, Any]:
+    m = copy.deepcopy(METRICS) | copy.deepcopy(EXTRA)
+    m.update(changes)
+    return m
+
+
+async def _setup(
+    hass: HomeAssistant, entry: MockConfigEntry, agent: AsyncMock, state: dict[str, Any]
+) -> None:
+    agent.metrics.side_effect = lambda window: copy.deepcopy(state["metrics"])
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def _tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    freezer.tick(timedelta(seconds=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def test_extra_entities(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry, agent, {"metrics": _metrics()})
+    s = hass.states.get
+    assert s("sensor.norm_cpu_pressure").state == "1.5"
+    assert s("sensor.norm_i_o_pressure").state == "3.0"
+    assert s("sensor.norm_oom_kills").state == "2"
+    assert s("sensor.norm_processes").state == "470"
+    assert s("sensor.norm_blocked_tasks").state == "0"
+    assert s("sensor.norm_kubepods_cpu").state == "6.9"
+    assert s("sensor.norm_rtx_3050_utilization").state == "7.0"
+    assert s("sensor.norm_rtx_3050_power").state == "34.8"
+    top = s("sensor.norm_top_cpu_process")
+    assert top.state == "4.3"
+    assert top.attributes["process"] == "homeassistant (python3.14)"
+    assert top.attributes["user"] == "homeassistant"
+    assert len(top.attributes["processes"]) == 2
+    assert s("binary_sensor.norm_hung_tasks").state == "off"
+    assert s("binary_sensor.norm_services").state == "off"
+    assert s("binary_sensor.norm_clock_synchronization").state == "off"
+    # Disabled by default: full pressure, per-service, swap traffic.
+    assert s("sensor.norm_cpu_pressure_full") is None
+    assert s("binary_sensor.norm_service_sshd") is None
+    assert s("sensor.norm_swap_out") is None
+    assert s("sensor.norm_sda_busy") is None
+    # PSI works here: no repair.
+    assert not ir.async_get(hass).async_get_issue(
+        DOMAIN, f"psi_unavailable_{entry.entry_id}"
+    )
+
+
+async def test_hung_task_and_dead_service(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    state = {"metrics": _metrics()}
+    await _setup(hass, entry, agent, state)
+    m = _metrics()
+    m["processes"]["hung"] = [
+        {"pid": 900, "tid": 901, "name": "nvidia-modeset", "seconds": 120.0}
+    ]
+    m["services"]["services"][1]["state"] = "crashed"
+    m["clock"]["synced"] = False
+    state["metrics"] = m
+    await _tick(hass, freezer)
+    hung = hass.states.get("binary_sensor.norm_hung_tasks")
+    assert hung.state == "on"
+    assert hung.attributes["tasks"][0]["name"] == "nvidia-modeset"
+    svc = hass.states.get("binary_sensor.norm_services")
+    assert svc.state == "on"
+    assert svc.attributes["not_running"] == [{"name": "nginx", "state": "crashed"}]
+    assert hass.states.get("binary_sensor.norm_clock_synchronization").state == "on"
+
+
+async def test_pressure_appears_after_reboot_with_psi(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    info = copy.deepcopy(INFO) | {"pressure_status": "unavailable"}
+    agent.info.side_effect = lambda: copy.deepcopy(info)
+    state = {"metrics": _metrics(pressure=None)}
+    await _setup(hass, entry, agent, state)
+    issues = ir.async_get(hass)
+    issue_id = f"psi_unavailable_{entry.entry_id}"
+    assert issues.async_get_issue(DOMAIN, issue_id) is not None
+    assert hass.states.get("sensor.norm_cpu_pressure") is None
+
+    # Rebooted with psi=1: new boot id, info says ok, pressure arrives.
+    info = copy.deepcopy(INFO) | {"pressure_status": "ok", "boot_id": "boot-2"}
+    state["metrics"] = _metrics(boot_id="boot-2")
+    await _tick(hass, freezer)
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
+    assert hass.states.get("sensor.norm_cpu_pressure").state == "1.5"
+
+
+async def test_older_agent_has_none_of_it(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry, agent, {"metrics": copy.deepcopy(METRICS)})
+    assert hass.states.get("sensor.norm_processes") is None
+    assert hass.states.get("binary_sensor.norm_hung_tasks") is None
+    assert not ir.async_get(hass).async_get_issue(
+        DOMAIN, f"psi_unavailable_{entry.entry_id}"
+    )

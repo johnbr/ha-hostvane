@@ -26,6 +26,9 @@
 # (`hostvane notify`). The service creates its directory.
 #control_socket = "/run/hostvane/control.sock"
 
+# Serve GET /metrics in the Prometheus text format (bearer token required).
+#prometheus = false
+
 [filesystems]
 # Mountpoint globs ("*" also matches "/"). A non-empty include list reports
 # exactly those mounts. Bind mounts of one device are reported once.
@@ -44,3 +47,46 @@
 [temperatures]
 # Temperature id globs to leave out, e.g. ["acpitz_*", "coretemp_core_*"].
 #exclude = []
+
+[disks]
+# Block device globs. Empty include = every whole device in /sys/block
+# (disks, NVMe, md and dm devices); partitions are never reported.
+#include = []
+#exclude = ["loop*", "ram*", "zram*", "nbd*", "sr*", "fd*"]
+
+[processes]
+#enabled = true
+# Seconds between scans of the process table (5-600). Each scan reads every
+# task's stat file: about 10 ms on a host with 2,000 threads.
+#interval = 30
+# Length of the top-CPU and top-memory lists.
+#top = 5
+# A task in uninterruptible sleep (D) with no context switch for this long
+# is reported as hung, and announced to Home Assistant at once.
+#hung_after = 90
+# Process names: "comm" (the kernel's short name), "interpreters" (adds the
+# script for python, node, java, shells: "hass (python3.14)"), or "full",
+# which also reports each command line. Command lines can carry passwords.
+#names = "interpreters"
+
+[cgroups]
+# cgroup v2 paths under /sys/fs/cgroup to report CPU, memory and pressure
+# for; missing ones are skipped. Add a service's group to watch it, e.g.
+# "openrc.postgresql-18" or "system.slice/nginx.service".
+#paths = ["docker", "kubepods", "kubepods.slice", "machine.slice", "system.slice",
+#         "user.slice", "libpod_parent", "portage"]
+
+[services]
+#enabled = true
+# Services to watch. Empty = what starts at boot: OpenRC's default runlevel
+# or systemd's multi-user.target.wants.
+#watch = []
+# Globs never watched (oneshot units read as stopped under systemd).
+#exclude = []
+
+[gpu]
+#enabled = true
+# Seconds between readings (10-3600). NVIDIA readings run nvidia-smi, whose
+# user needs the group of /dev/nvidiactl (install.sh adds it).
+#interval = 60
+#nvidia_smi = "/usr/bin/nvidia-smi"
