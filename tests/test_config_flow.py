@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from ipaddress import ip_address
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -17,6 +18,16 @@ from custom_components.hostvane.api import HostvaneAuthError, HostvaneConnection
 from custom_components.hostvane.const import CONF_FINGERPRINT, CONF_TOKEN, DOMAIN
 
 from .conftest import FP, HOST_ID, INFO, PAIRING, TOKEN
+
+
+@pytest.fixture
+def report() -> Generator[MagicMock]:
+    """HA's report of a flow reloading an entry behind its update listener.
+
+    The test harness's HA unloads the entry before its check runs, so this
+    does not catch the old behaviour; the live log is the real test."""
+    with patch("homeassistant.config_entries.report_usage") as mock:
+        yield mock
 
 
 async def test_user_flow(hass: HomeAssistant, agent: AsyncMock) -> None:
@@ -137,6 +148,28 @@ async def test_reconfigure(
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_reconfigure_loaded(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    report: MagicMock,
+) -> None:
+    """A running entry reloads through its own listener, without HA's warning."""
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    first = entry.runtime_data
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING.replace(":9640", ":9641")}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.runtime_data is not first
+    assert entry.runtime_data.connection[1] == 9641
+    assert not report.called
+
+
 async def test_options(
     hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
 ) -> None:
@@ -203,6 +236,38 @@ async def test_zeroconf_follows_a_moved_host(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert entry.data["host"] == "172.31.0.9"
+
+
+async def test_zeroconf_reloads_a_loaded_host_that_moved(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+    report: MagicMock,
+) -> None:
+    """A real move reloads through the entry's own listener; a repeat of the
+    same announcement changes nothing."""
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    first = entry.runtime_data
+
+    await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(HOST_ID)
+    )
+    await hass.async_block_till_done()
+    assert entry.data["host"] == "172.31.0.9"
+    moved = entry.runtime_data
+    assert moved is not first
+    assert moved.connection[0] == "172.31.0.9"
+    assert "moved: 172.31.0.3:9640 -> 172.31.0.9:9640" in caplog.text
+
+    await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=_zc(HOST_ID)
+    )
+    await hass.async_block_till_done()
+    assert entry.runtime_data is moved
+    assert not report.called
 
 
 async def test_zeroconf_ignores_an_ipv6_only_discovery(

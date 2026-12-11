@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from homeassistant.const import CONF_HOST, CONF_PORT, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -73,8 +76,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> 
         coordinator.restore_asleep(cached)
     await coordinator.async_config_entry_first_refresh()
     coordinator.update_issues()
+    coordinator.connection = _connection(entry.data)
     entry.runtime_data = coordinator
-    entry.async_on_unload(entry.add_update_listener(_options_updated))
+    entry.async_on_unload(entry.add_update_listener(_entry_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if coordinator.supports_events:
         entry.async_create_background_task(
@@ -83,11 +87,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> 
     return True
 
 
-async def _options_updated(hass: HomeAssistant, entry: HostvaneConfigEntry) -> None:
-    """New options take effect at once, without a reload."""
+async def _entry_updated(hass: HomeAssistant, entry: HostvaneConfigEntry) -> None:
+    """Apply an entry change: a reload for new connection details (re-paired,
+    or the host moved), new options in place."""
     coordinator = entry.runtime_data
+    if _connection(entry.data) != coordinator.connection:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
     coordinator.set_options(*_options(entry))
     await coordinator.async_request_refresh()
+
+
+def _connection(data: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What the client was built from: a change needs a new client."""
+    return (
+        data.get(CONF_HOST),
+        data.get(CONF_PORT),
+        data.get(CONF_TOKEN),
+        data.get(CONF_FINGERPRINT),
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> bool:

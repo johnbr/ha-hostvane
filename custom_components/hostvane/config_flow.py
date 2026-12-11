@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from ipaddress import ip_address
 from typing import Any
@@ -53,6 +54,8 @@ PAIRING_SCHEMA = probatio.Schema(
     }
 )
 
+_LOGGER = logging.getLogger(__name__)
+
 
 class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
     """Pair with one agent."""
@@ -103,8 +106,11 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
             data, info, errors = await self._validate(user_input[CONF_PAIRING])
             if data and info:
                 await self.async_set_unique_id(info["host_id"])
-                # Pairing an already-known host again refreshes its details.
-                self._abort_if_unique_id_configured(updates=data)
+                # Pairing an already-known host again refreshes its details;
+                # the entry's update listener reloads it if they changed.
+                self._abort_if_unique_id_configured(
+                    updates=data, reload_on_update=False
+                )
                 return self.async_create_entry(
                     title=short_name(info.get("hostname", "")) or data[CONF_HOST],
                     data=data,
@@ -127,6 +133,24 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
         for entry in self._async_current_entries(include_ignore=False):
             if entry.unique_id == host_id and _is_loopback(entry.data.get(CONF_HOST)):
                 return self.async_abort(reason="already_configured")
+        entry = self.hass.config_entries.async_entry_for_domain_unique_id(
+            DOMAIN, host_id
+        )
+        if (
+            ipv4 is not None
+            and entry is not None
+            and (entry.data.get(CONF_HOST), entry.data.get(CONF_PORT))
+            != (str(ipv4), discovery_info.port)
+        ):
+            _LOGGER.warning(
+                "%s moved: %s:%s -> %s:%s (addresses announced: %s)",
+                entry.title,
+                entry.data.get(CONF_HOST),
+                entry.data.get(CONF_PORT),
+                ipv4,
+                discovery_info.port,
+                ", ".join(str(a) for a in discovery_info.ip_addresses),
+            )
         if ipv4 is None:
             # Avahi resolves a host's IPv4 and IPv6 records separately, so one
             # discovery can carry only an IPv6 address. Following it would swap
@@ -135,7 +159,8 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_if_unique_id_configured()
         else:
             self._abort_if_unique_id_configured(
-                updates={CONF_HOST: str(ipv4), CONF_PORT: discovery_info.port}
+                updates={CONF_HOST: str(ipv4), CONF_PORT: discovery_info.port},
+                reload_on_update=False,
             )
         self._discovered_name = short_name(
             discovery_info.hostname.removesuffix(".local.")
@@ -196,6 +221,13 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
             if data and info:
                 await self.async_set_unique_id(info["host_id"])
                 self._abort_if_unique_id_mismatch(reason="wrong_host")
+                if entry.update_listeners:
+                    # Loaded: its update listener reloads for new connection
+                    # details (HA warns if a flow reloads behind a listener).
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**entry.data, **data}
+                    )
+                    return self.async_abort(reason=f"{step_id}_successful")
                 return self.async_update_reload_and_abort(entry, data_updates=data)
         return self.async_show_form(
             step_id=step_id,

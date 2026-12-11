@@ -77,6 +77,8 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.host_id: str = info["host_id"]
         self.normal_interval = interval
         self.hold_asleep = hold_asleep
+        # Set by setup: the connection details the client was built from.
+        self.connection: tuple[Any, ...] = ()
         self.state = STATE_ONLINE
         self.state_since: datetime = dt_util.utcnow()
         self._store = store
