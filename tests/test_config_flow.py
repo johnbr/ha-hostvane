@@ -205,6 +205,30 @@ async def test_zeroconf_follows_a_moved_host(
     assert entry.data["host"] == "172.31.0.9"
 
 
+async def test_zeroconf_ignores_an_ipv6_only_discovery(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    """Avahi can resolve the AAAA record alone: that is not a move."""
+    entry.add_to_hass(hass)
+    before = entry.data["host"]
+    info = _zc(HOST_ID)
+    info = ZeroconfServiceInfo(
+        ip_address=ip_address("fd4a::5"),
+        ip_addresses=[ip_address("fd4a::5")],
+        hostname=info.hostname,
+        name=info.name,
+        port=info.port,
+        type=info.type,
+        properties=info.properties,
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=info
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["host"] == before
+
+
 async def test_zeroconf_keeps_a_loopback_pairing(
     hass: HomeAssistant, agent: AsyncMock
 ) -> None:

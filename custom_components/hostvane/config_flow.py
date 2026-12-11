@@ -121,18 +121,22 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
         if not host_id:
             return self.async_abort(reason="not_hostvane")
         await self.async_set_unique_id(host_id)
-        address = next(
-            (a for a in discovery_info.ip_addresses if a.version == 4),
-            discovery_info.ip_address,
-        )
+        ipv4 = next((a for a in discovery_info.ip_addresses if a.version == 4), None)
         # A paired host that moved: follow it, unless it was paired over
         # loopback (HA on the same machine), which outlives any address.
         for entry in self._async_current_entries(include_ignore=False):
             if entry.unique_id == host_id and _is_loopback(entry.data.get(CONF_HOST)):
                 return self.async_abort(reason="already_configured")
-        self._abort_if_unique_id_configured(
-            updates={CONF_HOST: str(address), CONF_PORT: discovery_info.port}
-        )
+        if ipv4 is None:
+            # Avahi resolves a host's IPv4 and IPv6 records separately, so one
+            # discovery can carry only an IPv6 address. Following it would swap
+            # a working entry onto another address family and back again, a
+            # reload each time; only an IPv4 address is followed.
+            self._abort_if_unique_id_configured()
+        else:
+            self._abort_if_unique_id_configured(
+                updates={CONF_HOST: str(ipv4), CONF_PORT: discovery_info.port}
+            )
         self._discovered_name = short_name(
             discovery_info.hostname.removesuffix(".local.")
         )

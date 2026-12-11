@@ -31,3 +31,15 @@ start_pre() {
     # The sleep hooks' control socket.
     checkpath -d -m 0750 -o "${HOSTVANE_USER}:${HOSTVANE_USER}" /run/hostvane
 }
+
+stop_pre() {
+    # OpenRC goes to the "shutdown" runlevel for a reboot as well, and says
+    # which only through RC_REBOOT, an env var the agent never sees. Leave the
+    # reason beside the control socket so the agent can tell HA "rebooting".
+    if yesno "${RC_REBOOT}"; then
+        echo reboot > /run/hostvane/stop-reason
+    elif [ "${RC_RUNLEVEL}" = shutdown ]; then
+        echo shutdown > /run/hostvane/stop-reason
+    fi
+    return 0
+}

@@ -273,6 +273,10 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._set_state(STATE_ASLEEP)
             elif kind == "stopping":
                 reboot = event.get("reason") == "reboot"
+                # The host said it is going: its readings end here, and the
+                # failed polls that follow are expected, not an error (the
+                # coordinator logs one only when the last poll succeeded).
+                self.last_update_success = False
                 self._set_state(STATE_REBOOTING if reboot else STATE_STOPPED)
             elif kind == "resume":
                 _LOGGER.debug("%s: woke after %s s", self.name, event.get("slept"))

@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pytest
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -190,14 +191,19 @@ async def test_service_stop(
     agent: AsyncMock,
     entry: MockConfigEntry,
     freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     coordinator = await setup(hass, entry)
     await send(hass, coordinator, {"event": "stopping", "reason": "service"})
     assert status(hass) == "stopped"
+    # Announced: its readings end now, before any poll fails.
+    assert cpu(hass) == "unavailable"
     agent.metrics.side_effect = HostvaneConnectionError("refused")
     await tick(hass, freezer, DEFAULT_SCAN_INTERVAL + 1)
     assert status(hass) == "stopped"
     assert cpu(hass) == "unavailable"
+    # An expected outage: no "Error fetching" in the log.
+    assert "Error fetching" not in caplog.text
 
 
 async def test_ha_restart_while_asleep(

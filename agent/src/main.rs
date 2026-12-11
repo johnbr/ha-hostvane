@@ -10,13 +10,13 @@ mod server;
 mod state;
 mod util;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use config::{Config, DEFAULT_CONFIG};
-use util::Root;
+use util::{Root, read_trim_path};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -146,6 +146,9 @@ fn run(cfg: Config) -> Result<(), String> {
 
     let shared = Arc::new(shared_for(&cfg, &root, identity, cfg.sample_interval));
     shared.events.push("started", None);
+    // A marker left by a shutdown that never finished must not label the
+    // next plain service stop.
+    let _ = std::fs::remove_file(stop_marker(&cfg));
     match control::bind(&cfg.control_socket) {
         Ok(l) => {
             let ev = shared.events.clone();
@@ -211,7 +214,7 @@ fn run(cfg: Config) -> Result<(), String> {
     let api = Arc::new(server::Api { shared, token });
     let events = api.shared.events.clone();
     server::serve(listeners, api, tls.map(|t| t.config), &STOP);
-    let reason = stop_reason(&root);
+    let reason = stop_reason(&root, &stop_marker(&cfg));
     log!("INFO", "stopping ({reason})");
     // Let HA's long-poll hear why before the process goes. The connection
     // threads are still running; only the accept loop has ended.
@@ -221,10 +224,24 @@ fn run(cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the OpenRC init script records why the machine is going down.
+fn stop_marker(cfg: &Config) -> PathBuf {
+    cfg.control_socket.parent().map_or_else(|| PathBuf::from("/run/hostvane"), Path::to_path_buf).join("stop-reason")
+}
+
 /// Why the agent is being stopped: the whole machine going down, or just
 /// the service.
-fn stop_reason(root: &Root) -> &'static str {
-    // OpenRC records the runlevel it is changing to.
+fn stop_reason(root: &Root, marker: &Path) -> &'static str {
+    // OpenRC's init script leaves the reason here (contrib/openrc): a reboot
+    // ALSO goes to the "shutdown" runlevel, marked only by RC_REBOOT=YES in
+    // the init script's environment, so softlevel alone reads every reboot
+    // as a shutdown.
+    match read_trim_path(marker).as_deref() {
+        Some("reboot") => return "reboot",
+        Some("shutdown") => return "shutdown",
+        _ => {}
+    }
+    // Older init scripts: OpenRC records the runlevel it is changing to.
     match root.read_trim("/run/openrc/softlevel").as_deref() {
         Some("reboot") => return "reboot",
         Some("shutdown") => return "shutdown",
@@ -321,4 +338,26 @@ fn shared_for(cfg: &Config, root: &Root, identity: collect::Identity, interval: 
     sh.processes_enabled = cfg.processes.enabled;
     sh.prometheus = cfg.prometheus;
     sh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn reboot_marker_beats_the_shutdown_runlevel() {
+        let dir = std::env::temp_dir().join(format!("hv-stop-{}", std::process::id()));
+        fs::create_dir_all(dir.join("run/openrc")).unwrap();
+        fs::write(dir.join("run/openrc/softlevel"), "shutdown").unwrap();
+        let root = Root::new(&dir);
+        let marker = dir.join("stop-reason");
+        assert_eq!(stop_reason(&root, &marker), "shutdown");
+        fs::write(&marker, "reboot\n").unwrap();
+        assert_eq!(stop_reason(&root, &marker), "reboot");
+        fs::remove_file(&marker).unwrap();
+        fs::write(dir.join("run/openrc/softlevel"), "default").unwrap();
+        assert_eq!(stop_reason(&root, &marker), "service");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
