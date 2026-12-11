@@ -4,7 +4,7 @@ A tiny Linux host-metrics agent and a Home Assistant integration to read it.
 
 The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It reads `/proc` and `/sys` directly and serves a small JSON API over TLS 1.3. That TLS includes the X25519MLKEM768 post-quantum hybrid. Home Assistant polls the API, pinning the agent's certificate and authenticating with a token.
 
-> **Status:** early development. The agent API is at v1; the integration is in progress.
+> **Status:** early development. The agent API is at v1. The integration covers the readings below; events and the extras are in progress.
 
 ## What it reports
 
@@ -50,6 +50,23 @@ hostvane://192.168.1.20:9640?token=…&fp=sha256:…
 ```
 
 The pairing string carries the API token, so treat it like a password. `sudo ./install.sh --uninstall [--purge]` removes everything.
+
+## Add the host to Home Assistant
+
+1. Install the integration. In HACS, add this repository as a custom repository of type *Integration*, install **hostvane**, then restart Home Assistant.
+2. Go to **Settings → Devices & services → Add integration → hostvane**.
+3. Paste the pairing string.
+
+Each host becomes one device, named after its short hostname, so entity ids look like `sensor.myhost_cpu_usage`. What gets created:
+
+- **Enabled by default:** status (`online`/`offline`), CPU usage and iowait, 1- and 15-minute load, memory usage, swap usage (only when the host has swap), boot time, usage for each filesystem, receive and send rate for each interface, the CPU temperature, and the kernel release.
+- **Disabled by default:** everything else, such as per-state CPU, memory in bytes, free space, interface error and drop counters, and every other temperature.
+
+Filesystems and interfaces that appear later get entities without a reload.
+
+The poll interval defaults to 30 s and can be set from 10 to 600 s in the integration's options. Rates are averaged over exactly one interval, so a reading is never a stale or partial average.
+
+If the agent's state directory is wiped, the token and certificate change, and Home Assistant asks you to pair again. If the host moves to a new address, use **Reconfigure** with a fresh pairing string.
 
 ## Configuration
 

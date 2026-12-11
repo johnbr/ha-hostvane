@@ -1,0 +1,78 @@
+{
+  "entity": {
+    "sensor": {
+      "status": {
+        "default": "mdi:server-network",
+        "state": {
+          "offline": "mdi:server-network-off"
+        }
+      },
+      "kernel": {
+        "default": "mdi:linux"
+      },
+      "cpu_usage": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "cpu_iowait": {
+        "default": "mdi:timer-sand"
+      },
+      "cpu_user": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "cpu_system": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "cpu_steal": {
+        "default": "mdi:cpu-64-bit"
+      },
+      "load_1m": {
+        "default": "mdi:gauge"
+      },
+      "load_5m": {
+        "default": "mdi:gauge"
+      },
+      "load_15m": {
+        "default": "mdi:gauge"
+      },
+      "memory_usage": {
+        "default": "mdi:memory"
+      },
+      "memory_used": {
+        "default": "mdi:memory"
+      },
+      "memory_available": {
+        "default": "mdi:memory"
+      },
+      "swap_usage": {
+        "default": "mdi:swap-horizontal"
+      },
+      "boot_time": {
+        "default": "mdi:restart"
+      },
+      "disk_usage": {
+        "default": "mdi:harddisk"
+      },
+      "disk_available": {
+        "default": "mdi:harddisk"
+      },
+      "net_received": {
+        "default": "mdi:download-network"
+      },
+      "net_sent": {
+        "default": "mdi:upload-network"
+      },
+      "net_rx_errors": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "net_tx_errors": {
+        "default": "mdi:alert-circle-outline"
+      },
+      "net_rx_dropped": {
+        "default": "mdi:package-variant-remove"
+      },
+      "net_tx_dropped": {
+        "default": "mdi:package-variant-remove"
+      }
+    }
+  }
+}

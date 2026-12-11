@@ -1,0 +1,147 @@
+"""Config, reauth, reconfigure and options flows."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant import config_entries
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.hostvane.api import HostvaneAuthError, HostvaneConnectionError
+from custom_components.hostvane.const import CONF_FINGERPRINT, CONF_TOKEN, DOMAIN
+
+from .conftest import FP, HOST_ID, INFO, PAIRING, TOKEN
+
+
+async def test_user_flow(hass: HomeAssistant, agent: AsyncMock) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "norm"
+    assert result["result"].unique_id == HOST_ID
+    assert result["data"] == {
+        "host": "172.31.0.3",
+        "port": 9640,
+        CONF_TOKEN: TOKEN,
+        CONF_FINGERPRINT: FP,
+    }
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "error"),
+    [
+        (HostvaneAuthError("x"), "invalid_auth"),
+        (HostvaneConnectionError("x"), "cannot_connect"),
+    ],
+)
+async def test_user_flow_errors(
+    hass: HomeAssistant, agent: AsyncMock, side_effect: Exception, error: str
+) -> None:
+    agent.info.side_effect = side_effect
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+
+    # Recovers once the agent answers.
+    agent.info.side_effect = lambda: dict(INFO)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_user_flow_bad_string(hass: HomeAssistant, agent: AsyncMock) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": "nope"}
+    )
+    assert result["errors"] == {"base": "not_pairing_string"}
+    agent.info.assert_not_called()
+
+
+async def test_user_flow_already_configured_updates(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    moved = PAIRING.replace("172.31.0.3", "172.31.0.9")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": moved}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data["host"] == "172.31.0.9"
+
+
+async def test_reauth(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    new_token = "cd" * 32
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING.replace(TOKEN, new_token)}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_TOKEN] == new_token
+
+
+async def test_reauth_wrong_host(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    agent.info.side_effect = lambda: {**INFO, "host_id": "ffffffffffffffffffffffff"}
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_host"
+
+
+async def test_reconfigure(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"pairing": PAIRING.replace(":9640", ":9641")}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data["port"] == 9641
+
+
+async def test_options(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"scan_interval": 60}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data.window == 60
+    agent.metrics.assert_called_with(60)
