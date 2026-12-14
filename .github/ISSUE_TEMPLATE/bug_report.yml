@@ -1,0 +1,79 @@
+name: Bug report
+description: Report a problem with the hostvane agent or integration
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for filing a report. hostvane has two halves, the agent on the
+        host and the integration in Home Assistant, so please include details
+        for both. Never paste your pairing string or API token.
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration version
+      description: From HACS, or the `version` field in `manifest.json`.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: agent_version
+    attributes:
+      label: Agent version
+      description: Output of `hostvane --version` on the host.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: "2026.x.x"
+    validations:
+      required: true
+  - type: input
+    id: host_os
+    attributes:
+      label: Host distribution, init system and kernel
+      placeholder: "Debian 13, systemd, 6.12"
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What you expected to happen, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: hostvane check output
+      description: Output of `sudo hostvane check` on the host.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        Home Assistant log lines for `custom_components.hostvane` (enable debug
+        logging first if you can), and the agent's own log from the service
+        manager.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Confirmation
+      options:
+        - label: I have read the README setup section.
+          required: true
+        - label: I have searched existing issues for this problem.
+          required: true
+        - label: I have removed any token or pairing string from what I pasted.
+          required: true

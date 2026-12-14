@@ -1,0 +1,5 @@
+name: hostvane CodeQL config
+
+# Tests run against fixtures and mocks; findings there aren't actionable.
+paths-ignore:
+  - tests
