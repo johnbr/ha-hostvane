@@ -46,7 +46,7 @@ tar xf hostvane-*-x86_64-linux-gnu.tar.gz && cd hostvane-*/
 sudo ./install.sh
 ```
 
-From source (Rust 1.85 or later):
+From source (Rust 1.88 or later):
 
 ```sh
 cargo build --release --manifest-path agent/Cargo.toml

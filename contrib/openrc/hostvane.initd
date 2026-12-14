@@ -1,4 +1,6 @@
 #!/sbin/openrc-run
+# OpenRC reads command, supervisor, respawn_* etc. itself, not this script.
+# shellcheck disable=SC2034
 # hostvane: host metrics agent for Home Assistant.
 # Settings: /etc/conf.d/hostvane. Agent config: /etc/hostvane/hostvane.toml.
 

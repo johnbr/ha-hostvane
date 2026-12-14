@@ -363,17 +363,17 @@ impl ProcessCollector {
 
             // Per-task states: the process line only shows the main thread.
             let mut tasks: Vec<(u32, char, u64, String)> = Vec::new();
-            if st.threads > 1 {
-                if let Ok(td) = std::fs::read_dir(self.root.path(&format!("/proc/{pid}/task"))) {
-                    let tids: Vec<u32> = td.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
-                    for tid in tids {
-                        if tid == pid {
-                            tasks.push((tid, st.state, st.start, st.comm.clone()));
-                        } else if self.root.read_into(&format!("/proc/{pid}/task/{tid}/stat"), &mut self.buf).is_ok()
-                            && let Some(ts) = parse_stat(&self.buf)
-                        {
-                            tasks.push((tid, ts.state, ts.start, ts.comm));
-                        }
+            if st.threads > 1
+                && let Ok(td) = std::fs::read_dir(self.root.path(&format!("/proc/{pid}/task")))
+            {
+                let tids: Vec<u32> = td.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect();
+                for tid in tids {
+                    if tid == pid {
+                        tasks.push((tid, st.state, st.start, st.comm.clone()));
+                    } else if self.root.read_into(&format!("/proc/{pid}/task/{tid}/stat"), &mut self.buf).is_ok()
+                        && let Some(ts) = parse_stat(&self.buf)
+                    {
+                        tasks.push((tid, ts.state, ts.start, ts.comm));
                     }
                 }
             }
