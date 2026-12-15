@@ -1,0 +1,204 @@
+name: Release assets
+
+# Builds the static agent for x86_64 and aarch64, the release archives (with
+# install.sh), .deb and .rpm packages and the Gentoo overlay, and installs
+# each in a fresh container. With a tag (release-please calls this when it
+# cuts a release, or run it by hand to rebuild one), the results are attached
+# to that release; on a pull request they are only built and tested.
+
+on:
+  pull_request:
+    paths:
+      - agent/**
+      - contrib/**
+      - install.sh
+      - packaging/**
+      - .github/workflows/release.yml
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach assets to (e.g. v0.2.0)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NFPM_VERSION: 2.49.2
+
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - name: Check the tag matches the crate version
+        if: inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' agent/Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG but agent/Cargo.toml says $version"; exit 1; }
+      - name: Toolchain
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal --target "$ARCH-unknown-linux-musl"
+          rustup default stable
+      - name: Build (static, musl)
+        working-directory: agent
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cargo build --release --locked --target "$ARCH-unknown-linux-musl"
+          bin="target/$ARCH-unknown-linux-musl/release/hostvane"
+          file "$bin"
+          file "$bin" | grep -Eq 'static(-pie)? (linked|pie)|statically linked'
+          "$bin" version
+      - name: nfpm
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          case $ARCH in x86_64) a=x86_64 ;; aarch64) a=arm64 ;; esac
+          tgz="nfpm_${NFPM_VERSION}_Linux_${a}.tar.gz"
+          base="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}"
+          curl -fsSLO "$base/$tgz"
+          curl -fsSLO "$base/checksums.txt"
+          grep " $tgz\$" checksums.txt | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar -C "$RUNNER_TEMP/bin" -xzf "$tgz" nfpm
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+          rm -f "$tgz" checksums.txt
+      - name: Archive and packages
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: packaging/build.sh "$ARCH" "agent/target/$ARCH-unknown-linux-musl/release/hostvane" "dist/$ARCH"
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/${{ matrix.arch }}/*
+          if-no-files-found: error
+
+  test-packages:
+    name: install on ${{ matrix.name }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian 12
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+          - name: Ubuntu 24.04
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+          - name: Rocky Linux 9
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+          - name: Fedora 43
+            arch: x86_64
+            runner: ubuntu-24.04
+            image: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+          - name: Debian 12 (arm64)
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+          - name: Rocky Linux 9 (aarch64)
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: rockylinux/rockylinux:9@sha256:bb5755f96bec05ff26165e779ec843d7167544be9e50770508f307019a6d05c4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist
+      - name: Install, run and remove
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/src:ro" "$IMAGE" sh /src/packaging/test/test-package.sh /src/dist
+
+  gentoo:
+    name: Gentoo overlay
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - name: Source tarball
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' agent/Cargo.toml | head -1)
+          mkdir -p dist
+          git archive --format=tar --prefix="hostvane-$version/" HEAD | gzip -n9 >"dist/hostvane-$version.tar.gz"
+      - name: Generate the overlay and emerge it in a stage3 container
+        env:
+          IMAGE: gentoo/stage3:amd64-openrc@sha256:c1e8e593fabaa124e8a14bf51e93728a13e02566c621dc86b3d47750d7896a08
+        run: |
+          set -- dist/hostvane-*.tar.gz
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" "$IMAGE" \
+            /src/packaging/test/test-gentoo.sh "/src/$1" /dist
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-gentoo
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: attach to the release
+    if: inputs.tag != ''
+    needs: [build, test-packages, gentoo]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum -- * >SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" -- * --repo "$REPO" --clobber

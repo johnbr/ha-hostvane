@@ -1,0 +1,68 @@
+# .deb and .rpm packages, built by packaging/build.sh with nfpm.
+# The binary is static (musl), so one package per architecture installs on
+# any systemd distribution: Debian, Ubuntu, RHEL and its rebuilds, Fedora.
+name: hostvane
+arch: ${PKG_ARCH}
+platform: linux
+version: ${VERSION}
+release: 1
+section: admin
+priority: optional
+maintainer: John Briscoe <873796+johnbr@users.noreply.github.com>
+vendor: hostvane
+homepage: https://github.com/johnbr/ha-hostvane
+license: MIT
+description: |-
+  Tiny Linux host metrics agent for Home Assistant.
+  Serves CPU, memory, disk, network, temperature, pressure, process, GPU,
+  service and cgroup readings over TLS to the hostvane Home Assistant
+  integration, and tells it when the host suspends or reboots.
+
+contents:
+  - src: ${STAGE}/hostvane
+    dst: /usr/bin/hostvane
+    file_info:
+      mode: 0755
+  - src: ${STAGE}/hostvane.service
+    dst: /usr/lib/systemd/system/hostvane.service
+    file_info:
+      mode: 0644
+  - src: ${STAGE}/sleep-hook
+    dst: /usr/lib/systemd/system-sleep/hostvane
+    file_info:
+      mode: 0755
+  - src: contrib/hostvane.toml
+    dst: /etc/hostvane/hostvane.toml
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  # The postinstall script fills in the port and host id and writes the
+  # result to /etc/avahi/services when avahi is installed.
+  - src: contrib/avahi/hostvane.service
+    dst: /usr/share/hostvane/avahi-hostvane.service
+    file_info:
+      mode: 0644
+  - src: README.md
+    dst: /usr/share/doc/hostvane/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/hostvane/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/hostvane/LICENSE
+    packager: rpm
+    type: license
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/scripts/postinstall.sh
+  preremove: packaging/scripts/preremove.sh
+  postremove: packaging/scripts/postremove.sh
+
+rpm:
+  group: System Environment/Daemons
+  summary: Tiny Linux host metrics agent for Home Assistant

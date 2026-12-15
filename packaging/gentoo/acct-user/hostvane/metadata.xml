@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>873796+johnbr@users.noreply.github.com</email>
+		<name>John Briscoe</name>
+	</maintainer>
+	<upstream>
+		<remote-id type="github">johnbr/ha-hostvane</remote-id>
+		<bugs-to>https://github.com/johnbr/ha-hostvane/issues</bugs-to>
+	</upstream>
+</pkgmetadata>
