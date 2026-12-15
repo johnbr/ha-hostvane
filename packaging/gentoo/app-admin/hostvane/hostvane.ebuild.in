@@ -1,0 +1,103 @@
+# Copyright 2026 John Briscoe
+# Distributed under the terms of the MIT License
+
+# packaging/gentoo/make-overlay.sh fills in CRATES and the crate licenses
+# from agent/Cargo.lock for each release.
+
+EAPI=8
+
+CRATES="
+"
+
+RUST_MIN_VER="1.88.0"
+
+inherit cargo systemd
+
+DESCRIPTION="Tiny Linux host metrics agent for Home Assistant"
+HOMEPAGE="https://github.com/johnbr/ha-hostvane"
+SRC_URI="
+	https://github.com/johnbr/ha-hostvane/releases/download/v${PV}/${P}.tar.gz
+	${CARGO_CRATE_URIS}
+"
+S="${WORKDIR}/${P}/agent"
+
+LICENSE="MIT"
+# Dependent crate licenses
+LICENSE+=""
+SLOT="0"
+KEYWORDS="~amd64 ~arm64"
+
+RDEPEND="acct-user/hostvane"
+
+QA_FLAGS_IGNORED="usr/bin/hostvane"
+
+src_prepare() {
+	default
+	# The contrib files point at install.sh's /usr/local/bin.
+	sed -i 's:/usr/local/bin/hostvane:/usr/bin/hostvane:g' \
+		../contrib/openrc/hostvane.initd \
+		../contrib/openrc/hostvane.confd \
+		../contrib/systemd/hostvane.service \
+		../contrib/sleep/hostvane || die
+}
+
+src_configure() {
+	# Portage strips the binary itself.
+	export CARGO_PROFILE_RELEASE_STRIP=false
+	cargo_src_configure
+}
+
+src_install() {
+	cargo_src_install
+
+	local c="${WORKDIR}/${P}/contrib"
+	newinitd "${c}"/openrc/hostvane.initd hostvane
+	newconfd "${c}"/openrc/hostvane.confd hostvane
+	systemd_dounit "${c}"/systemd/hostvane.service
+
+	# Sleep hooks, so a suspend shows as "asleep" in Home Assistant.
+	exeinto "$(systemd_get_sleepdir)"
+	newexe "${c}"/sleep/hostvane hostvane
+	exeinto /usr/lib/elogind/system-sleep
+	newexe "${c}"/sleep/hostvane hostvane
+
+	insinto /etc/hostvane
+	doins "${c}"/hostvane.toml
+	insinto /usr/share/hostvane
+	newins "${c}"/avahi/hostvane.service avahi-hostvane.service
+
+	dodoc "${WORKDIR}/${P}"/README.md
+}
+
+pkg_postinst() {
+	if [[ -z ${REPLACING_VERSIONS} ]]; then
+		elog "Start the agent:"
+		elog "  OpenRC:  rc-update add hostvane default && rc-service hostvane start"
+		elog "  systemd: systemctl enable --now hostvane"
+		elog "Then run 'emerge --config ${CATEGORY}/${PN}': it announces the agent over"
+		elog "mDNS when avahi is installed, and prints the pairing string to paste into"
+		elog "the hostvane integration in Home Assistant."
+	fi
+	if [[ ! -e /proc/pressure/cpu ]]; then
+		elog "This kernel reports no pressure stall information (PSI). Gentoo kernels"
+		elog "build it switched off (CONFIG_PSI_DEFAULT_DISABLED=y): add psi=1 to the"
+		elog "kernel command line to get the pressure sensors."
+	fi
+}
+
+pkg_config() {
+	local bin="${EROOT}"/usr/bin/hostvane conf="${EROOT}"/etc/hostvane/hostvane.toml
+
+	if [[ -d ${EROOT}/etc/avahi/services ]]; then
+		local port host_id
+		port=$("${bin}" port -c "${conf}") || die "hostvane port failed"
+		host_id=$("${bin}" id -c "${conf}") || die "hostvane id failed"
+		sed -e "s/@PORT@/${port}/" -e "s/@HOST_ID@/${host_id}/" \
+			"${EROOT}"/usr/share/hostvane/avahi-hostvane.service \
+			> "${EROOT}"/etc/avahi/services/hostvane.service || die
+		einfo "Announcing hostvane on port ${port} over mDNS."
+	fi
+
+	einfo "Pairing string for Home Assistant (it carries the API token):"
+	"${bin}" pair -c "${conf}" || eerror "No token yet: start the hostvane service first."
+}

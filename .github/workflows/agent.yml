@@ -40,4 +40,8 @@ jobs:
         with:
           persist-credentials: false
       - name: shellcheck
-        run: shellcheck -s sh install.sh contrib/openrc/hostvane.initd
+        run: |
+          shellcheck -s sh install.sh contrib/openrc/hostvane.initd contrib/sleep/hostvane \
+            packaging/build.sh packaging/scripts/*.sh packaging/gentoo/make-overlay.sh \
+            packaging/test/smoke.sh packaging/test/test-package.sh
+          shellcheck packaging/test/test-gentoo.sh

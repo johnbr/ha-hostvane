@@ -39,10 +39,47 @@ AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once
 
 ## Install the agent
 
-From a release archive:
+Each [release](https://github.com/johnbr/ha-hostvane/releases) has the agent for x86_64 and aarch64 (arm64) Linux in four forms. The binary is statically linked, so the same one runs on any distribution, glibc or musl. `SHA256SUMS` lists every file's checksum.
+
+### Debian and Ubuntu
 
 ```sh
-tar xf hostvane-*-x86_64-linux-gnu.tar.gz && cd hostvane-*/
+sudo apt install ./hostvane_*_amd64.deb      # or _arm64.deb
+sudo hostvane pair
+```
+
+The package starts the agent straight away, as Debian services do.
+
+### Red Hat, Rocky, Alma, CentOS Stream and Fedora
+
+```sh
+sudo dnf install ./hostvane-*.x86_64.rpm     # or .aarch64.rpm
+sudo systemctl enable --now hostvane
+sudo hostvane pair
+```
+
+Both packages install the binary to `/usr/bin`, a systemd service and sleep hook, and `/etc/hostvane/hostvane.toml`. They also create the `hostvane` user, adding it to the GPU group when there's an NVIDIA card. When avahi is installed, they announce the agent over mDNS. Removing the package stops the agent. `apt purge` also deletes the token, the certificate and the user; after `dnf remove` these stay, so a reinstall pairs as before.
+
+### Gentoo
+
+`hostvane-<version>-gentoo-overlay.tar.gz` is a small overlay: `app-admin/hostvane`, which builds from source, plus its user and group packages. Its Manifests are included.
+
+```sh
+sudo mkdir -p /var/db/repos/hostvane
+sudo tar -C /var/db/repos/hostvane -xzf hostvane-*-gentoo-overlay.tar.gz
+printf '[hostvane]\nlocation = /var/db/repos/hostvane\n' | sudo tee /etc/portage/repos.conf/hostvane.conf
+echo '*/*::hostvane ~amd64' | sudo tee -a /etc/portage/package.accept_keywords/hostvane   # ~arm64 on arm64
+sudo emerge app-admin/hostvane
+sudo rc-update add hostvane default && sudo rc-service hostvane start   # or: systemctl enable --now hostvane
+sudo emerge --config app-admin/hostvane
+```
+
+`emerge --config` announces the agent over mDNS when avahi is installed, and prints the pairing string.
+
+### Any other Linux: the release archive
+
+```sh
+tar xf hostvane-*-x86_64-linux.tar.gz && cd hostvane-*/     # or -aarch64-linux
 sudo ./install.sh
 ```
 
@@ -62,13 +99,17 @@ sudo ./install.sh agent/target/release/hostvane
 - installs a sleep hook for elogind or systemd, so a suspend shows in Home Assistant as `asleep`;
 - prints the pairing string.
 
+`sudo ./install.sh --uninstall [--purge]` removes everything.
+
+### The pairing string
+
 To print the pairing string again later, run `sudo hostvane pair`.
 
 ```
 hostvane://192.168.1.20:9640?token=…&fp=sha256:…
 ```
 
-The pairing string carries the API token, so treat it like a password. `sudo ./install.sh --uninstall [--purge]` removes everything.
+The pairing string carries the API token, so treat it like a password.
 
 ## Add the host to Home Assistant
 

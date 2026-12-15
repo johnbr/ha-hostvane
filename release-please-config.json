@@ -11,6 +11,16 @@
           "type": "toml",
           "path": "agent/Cargo.toml",
           "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "agent/Cargo.lock",
+          "jsonpath": "$.package[?(!@.source)].version"
+        },
+        {
+          "type": "json",
+          "path": "custom_components/hostvane/manifest.json",
+          "jsonpath": "$.version"
         }
       ]
     }
