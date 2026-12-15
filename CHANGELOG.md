@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/johnbr/ha-hostvane/compare/v0.2.0...v0.3.0) (2026-12-15)
+
+
+### Features
+
+* release binaries, .deb, .rpm and a Gentoo overlay ([b2f3155](https://github.com/johnbr/ha-hostvane/commit/b2f31557a53737d11a2f67131675963721aa7f85))
+
 ## [0.2.0](https://github.com/johnbr/ha-hostvane/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 
