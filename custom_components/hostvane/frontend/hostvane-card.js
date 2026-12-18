@@ -28,6 +28,10 @@ const SECTIONS = {
   system: "System",
 };
 const EXTRAS = Object.keys(SECTIONS).filter((s) => !BASIC.includes(s));
+// Sections that fold (all but the CPU and memory tiles), and the ones open
+// until this browser has chosen otherwise.
+const FOLDS = Object.keys(SECTIONS).filter((s) => s !== "cpu" && s !== "memory");
+const DEFAULT_OPEN = ["network"];
 
 const STATUS = {
   online: { label: "Online", color: "var(--success-color, #43a047)" },
@@ -239,6 +243,16 @@ class HostvaneCard extends HTMLElement {
         },
         { name: "show_more", selector: { boolean: {} } },
         {
+          name: "expanded",
+          selector: {
+            select: {
+              multiple: true,
+              mode: "list",
+              options: FOLDS.map((value) => ({ value, label: SECTIONS[value] })),
+            },
+          },
+        },
+        {
           name: "network_unit",
           selector: {
             select: {
@@ -259,6 +273,7 @@ class HostvaneCard extends HTMLElement {
           process_count: "Processes in the top list",
           sections: "Always shown",
           show_more: "“Show more” reveals the other sections",
+          expanded: "Open at first (each browser then remembers its own taps)",
           network_unit: "Network rates in",
         })[s.name],
     };
@@ -282,8 +297,20 @@ class HostvaneCard extends HTMLElement {
       sections: BASIC,
       show_more: true,
       network_unit: "bits",
+      expanded: DEFAULT_OPEN,
       ...config,
     };
+    if (prev && (prev.device_id !== this._config.device_id || String(prev.expanded) !== String(this._config.expanded))) {
+      // A new host, or new defaults chosen in the editor: start from them.
+      if (prev.device_id === this._config.device_id) {
+        try {
+          localStorage.removeItem(this._foldKey());
+        } catch (_) {
+          /* nothing saved */
+        }
+      }
+      this._open = null;
+    }
     if (prev && (prev.device_id !== config.device_id || prev.hours_to_show !== this._config.hours_to_show)) {
       this._unsubscribe();
       this._snap = null;
@@ -368,7 +395,7 @@ class HostvaneCard extends HTMLElement {
     if (!this._series) this._loadHistory();
     this._appendLive(snap);
     this._ingestFine(snap.history);
-    if (this._procs?.open) this._loadProcesses();
+    if (this._open?.has("processes") && this._shown("processes")) this._loadProcesses();
     this._render();
   }
 
@@ -528,17 +555,19 @@ class HostvaneCard extends HTMLElement {
   }
 
   async _loadProcesses() {
-    const p = this._procs;
-    if (!p || p.loading) return;
+    const sort = this._procSort || "cpu";
+    const p = (this._procs ||= {});
+    if (p.loading) return;
     p.loading = true;
     try {
       const res = await this._hass.callWS({
         type: "hostvane/processes",
         device_id: this._config.device_id,
-        sort: p.sort,
+        sort,
         limit: Math.max(3, Math.min(50, Number(this._config.process_count) || 10)),
       });
       p.list = res.processes;
+      p.sort = sort;
       p.error = null;
     } catch (err) {
       p.error = err?.message || String(err);
@@ -556,21 +585,17 @@ class HostvaneCard extends HTMLElement {
     const { action, arg } = el.dataset;
     if (action === "more") {
       this._more = !this._more;
-    } else if (action === "procs") {
-      if (this._procs?.open && this._procs.sort === arg) {
-        this._procs.open = false;
-      } else {
-        this._procs = { open: true, sort: arg, list: this._procs?.sort === arg ? this._procs.list : null };
-        this._loadProcesses();
-      }
+    } else if (action === "fold") {
+      const open = this._folds();
+      if (open.has(arg)) open.delete(arg);
+      else open.add(arg);
+      this._saveFolds();
+      if (arg === "processes" && open.has(arg)) this._loadProcesses();
     } else if (action === "sort") {
-      this._procs.sort = arg;
-      this._procs.list = null;
+      this._procSort = arg;
       this._loadProcesses();
     } else if (action === "idle") {
       this._idleDisks = !this._idleDisks;
-    } else if (action === "services") {
-      this._services = !this._services;
     } else if (action === "info") {
       const eid = this._snap?.entities?.[arg];
       if (eid) {
@@ -581,6 +606,44 @@ class HostvaneCard extends HTMLElement {
       return;
     }
     this._render();
+  }
+
+  /** Open folds: this browser's last choice for this host, else the config's. */
+  _folds() {
+    if (this._open) return this._open;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(this._foldKey()) || "null");
+    } catch (_) {
+      saved = null;
+    }
+    this._open = new Set(Array.isArray(saved) ? saved : this._config.expanded || DEFAULT_OPEN);
+    return this._open;
+  }
+
+  _foldKey() {
+    return `hostvane-card:${this._config.device_id}:open`;
+  }
+
+  _saveFolds() {
+    try {
+      localStorage.setItem(this._foldKey(), JSON.stringify([...this._open]));
+    } catch (_) {
+      /* private mode: the choice lasts until the page reloads */
+    }
+  }
+
+  _fold(key, parts) {
+    if (!parts) return "";
+    const [icon, title, summary, body] = parts;
+    const open = this._folds().has(key);
+    return `<section class="fold ${open ? "open" : ""}">
+      <div class="fold-head" data-action="fold" data-arg="${key}" role="button" aria-expanded="${open}">
+        <span class="label"><ha-icon icon="${icon}"></ha-icon>${title}</span>
+        <span class="sum">${summary}</span>
+        <ha-icon class="chev" icon="mdi:chevron-down"></ha-icon>
+      </div>
+      ${open ? `<div class="fold-body">${body()}</div>` : ""}</section>`;
   }
 
   _onPointer(ev) {
@@ -669,25 +732,27 @@ class HostvaneCard extends HTMLElement {
     const uptime = m.uptime?.seconds;
 
     const sections = [];
-    const add = (key, html) => {
-      if (!html) return;
-      if (shown.has(key) || more) sections.push(html);
-    };
-    // CPU and memory share a row of tiles.
+    // CPU and memory share a row of tiles; the rest are folds.
     const tiles = [];
-    if (shown.has("cpu") || more) tiles.push(this._cpuTile(m));
-    if (shown.has("memory") || more) tiles.push(this._memTile(m));
+    if (this._shown("cpu")) tiles.push(this._cpuTile(m));
+    if (this._shown("memory")) tiles.push(this._memTile(m));
     if (tiles.length) sections.push(`<div class="tiles">${tiles.join("")}</div>`);
-    add("network", this._network(m));
-    add("storage", this._storage(m));
-    add("processes", this._processes(m));
-    add("gpu", this._gpu(m));
-    add("pressure", this._pressure(m));
-    add("temperatures", this._temps(m));
-    add("disks", this._disks(m));
-    add("cgroups", this._cgroups(m));
-    add("services", this._servicesSection(m));
-    add("system", this._system(m, s));
+    const folds = [
+      ["network", () => this._network(m)],
+      ["storage", () => this._storage(m)],
+      ["processes", () => this._processes(m)],
+      ["gpu", () => this._gpu(m)],
+      ["pressure", () => this._pressure(m)],
+      ["temperatures", () => this._temps(m)],
+      ["disks", () => this._disks(m)],
+      ["cgroups", () => this._cgroups(m)],
+      ["services", () => this._servicesSection(m)],
+      ["system", () => this._system(m, s)],
+    ]
+      .filter(([key]) => this._shown(key))
+      .map(([key, f]) => this._fold(key, f()))
+      .filter(Boolean);
+    if (folds.length) sections.push(`<div class="folds">${folds.join("")}</div>`);
 
     const hidden = Object.keys(SECTIONS).filter((k) => !shown.has(k));
     const toggle =
@@ -714,6 +779,10 @@ class HostvaneCard extends HTMLElement {
       ${this._alerts(m)}
       <div class="body ${stale ? "dim" : ""}">${sections.join("")}</div>
       ${toggle}`;
+  }
+
+  _shown(key) {
+    return this._more || (this._config.sections || BASIC).includes(key);
   }
 
   _staleNote(s) {
@@ -806,151 +875,167 @@ class HostvaneCard extends HTMLElement {
       </div></div>`;
   }
 
+  // ------------------------------------------------------------ sections
+  //
+  // Every section below the CPU and memory tiles is a fold: one line with a
+  // summary when closed, the full detail when open. Each returns
+  // [icon, title, summary, body] where body is a function, so a closed fold
+  // builds no chart or list. A null means the host has nothing to show.
+
   _network(m) {
     const nic = this._nic();
-    if (!nic) return "";
+    if (!nic) return null;
     const unit = this._config.network_unit;
-    const rx = this._pts("rx");
-    const tx = this._pts("tx");
-    const peak = Math.max(1, ...rx.map((p) => p[1] ?? 0), ...tx.map((p) => p[1] ?? 0));
-    const plot = this._plot(
-      "net",
-      [
-        { pts: rx, color: C.rx, fill: true },
-        { pts: tx, color: C.tx, fill: false },
-      ],
-      peak * 1.1,
-      (v) => rate(v, unit),
-      64,
-    );
-    const others = (m.network || []).filter((n) => n !== nic);
-    return `<section>
-      <div class="sec-head" data-action="info" data-arg="net_${esc(nic.name)}_rx">
-        <span class="label"><ha-icon icon="mdi:swap-vertical"></ha-icon>Network <span class="muted">${esc(nic.name)}</span></span>
-        <span class="rates"><span style="color:${C.rx}">↓ <b>${rate(nic.rx_bytes_per_s, unit)}</b></span>
-          <span style="color:${C.tx}">↑ <b>${rate(nic.tx_bytes_per_s, unit)}</b></span></span>
-      </div>
-      ${plot}
-      ${others
-        .map((n) => `<div class="row small"><span>${esc(n.name)}</span>
-          <span class="muted">↓ ${rate(n.rx_bytes_per_s, unit)} · ↑ ${rate(n.tx_bytes_per_s, unit)}</span></div>`)
-        .join("")}
-    </section>`;
+    const all = m.network || [];
+    const rx = all.reduce((a, n) => a + (num(n.rx_bytes_per_s) || 0), 0);
+    const tx = all.reduce((a, n) => a + (num(n.tx_bytes_per_s) || 0), 0);
+    const summary = `${all.length > 1 ? `<span class="muted">${all.length} links</span>` : `<span class="muted">${esc(nic.name)}</span>`}
+      <span style="color:${C.rx}">↓ <b>${rate(rx, unit)}</b></span>
+      <span style="color:${C.tx}">↑ <b>${rate(tx, unit)}</b></span>`;
+    const body = () => {
+      const prx = this._pts("rx");
+      const ptx = this._pts("tx");
+      const peak = Math.max(1, ...prx.map((p) => p[1] ?? 0), ...ptx.map((p) => p[1] ?? 0));
+      const plot = this._plot(
+        "net",
+        [
+          { pts: prx, color: C.rx, fill: true },
+          { pts: ptx, color: C.tx, fill: false },
+        ],
+        peak * 1.1,
+        (v) => rate(v, unit),
+        64,
+      );
+      const row = (n) => `<div class="row" data-action="info" data-arg="net_${esc(n.name)}_rx">
+          <span>${esc(n.name)}${n === nic && all.length > 1 ? ' <span class="muted small">charted</span>' : ""}</span>
+          <span class="rates small"><span style="color:${C.rx}">↓ ${rate(n.rx_bytes_per_s, unit)}</span>
+            <span style="color:${C.tx}">↑ ${rate(n.tx_bytes_per_s, unit)}</span></span></div>`;
+      // One link: the chart is the way into its history. More: a row each.
+      if (all.length === 1) return `<div data-action="info" data-arg="net_${esc(nic.name)}_rx">${plot}</div>`;
+      return `${plot}${all.map(row).join("")}`;
+    };
+    return ["mdi:swap-vertical", "Network", summary, body];
   }
 
   _storage(m) {
     const fs = m.filesystems || [];
-    if (!fs.length) return "";
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:harddisk"></ha-icon>Storage</span></div>
-      ${fs
+    if (!fs.length) return null;
+    const full = fs.reduce((a, f) => ((f.used_percent || 0) > (a.used_percent || 0) ? f : a), fs[0]);
+    const summary = `<span class="muted">${fs.length > 1 ? "fullest " : ""}${esc(full.mount)}</span>
+      ${bar(full.used_percent, level(full.used_percent) || C.cpu, "mini")}
+      <b style="color:${level(full.used_percent) || "inherit"}">${pct(full.used_percent)}</b>`;
+    const body = () =>
+      fs
         .map((f) => `<div class="meter" data-action="info" data-arg="fs_${esc(f.id)}_used">
           <span class="m-name" title="${esc(f.device)} (${esc(f.fstype)})">${esc(f.mount)}</span>
-          ${bar(f.used_percent, C.cpu)}
+          ${bar(f.used_percent, level(f.used_percent) || C.cpu)}
           <span class="m-val">${pct(f.used_percent)}</span>
           <span class="m-sub">${bytes(f.available, 0)} free</span></div>`)
-        .join("")}</section>`;
+        .join("");
+    return ["mdi:harddisk", "Storage", summary, body];
   }
 
   _processes(m) {
     const p = m.processes;
-    if (!p) return "";
-    const lead = (kind) => (p[kind] || [])[0];
-    const c = lead("top_cpu");
-    const r = lead("top_memory");
-    const open = this._procs?.open;
-    const row = (kind, icon, label, proc, value) => {
-      const active = open && this._procs.sort === kind;
-      return `<div class="lead ${active ? "active" : ""}" data-action="procs" data-arg="${kind}">
-        <ha-icon icon="${icon}"></ha-icon>
-        <span class="l-label">${label}</span>
-        <span class="l-name">${esc(proc?.name ?? "–")}</span>
-        <span class="l-val">${value}</span>
-        <ha-icon class="chev" icon="mdi:chevron-${active ? "up" : "down"}"></ha-icon></div>`;
-    };
-    let list = "";
-    if (open) {
-      const { sort, list: procs, error } = this._procs;
+    if (!p) return null;
+    const sort = this._procSort || "cpu";
+    const lead = (p[sort === "cpu" ? "top_cpu" : "top_memory"] || [])[0];
+    const summary = `<span class="muted">${p.total ?? "–"}${p.blocked ? ` · <b class="warn">${p.blocked} blocked</b>` : ""}</span>
+      ${lead ? `<span class="ell">${esc(lead.name)}</span><b>${sort === "cpu" ? pct(lead.cpu, 1) : bytes(lead.memory)}</b>` : ""}`;
+    const body = () => {
+      const pr = this._procs || {};
+      const procs = pr.sort === sort ? pr.list : null;
+      // Opened from the config rather than a tap: fetch on first sight.
+      if (!procs && !pr.loading && !pr.error) queueMicrotask(() => this._loadProcesses());
       const n = this._config.process_count;
       const peak = Math.max(1e-9, ...(procs || []).map((x) => (sort === "cpu" ? x.cpu : x.memory) || 0));
-      list = `<div class="plist">
-        <div class="seg"><span>Top ${n} by</span>
+      const list = pr.error
+        ? `<div class="muted pad">${esc(pr.error)}</div>`
+        : !procs
+          ? `<div class="muted pad">Loading…</div>`
+          : procs
+              .map((x) => {
+                const v = sort === "cpu" ? x.cpu : x.memory;
+                return `<div class="proc">
+                  <div class="p-top"><span class="p-name" title="pid ${x.pid}">${esc(x.name)}</span>
+                    <span class="p-cpu">${pct(x.cpu, 1)}</span><span class="p-mem">${bytes(x.memory)}</span></div>
+                  <div class="p-sub"><span>${esc(x.user)} · pid ${x.pid} · ${x.threads ?? "?"} threads${
+                    x.state === "D" ? ' · <b class="warn">D</b>' : ""
+                  }</span></div>
+                  ${bar(((v || 0) / peak) * 100, sort === "cpu" ? C.cpu : C.mem, "thin plain")}
+                </div>`;
+              })
+              .join("");
+      return `<div class="seg"><span>Top ${n} by</span>
           <button class="${sort === "cpu" ? "on" : ""}" data-action="sort" data-arg="cpu">CPU</button>
-          <button class="${sort === "memory" ? "on" : ""}" data-action="sort" data-arg="memory">Memory</button></div>
-        ${
-          error
-            ? `<div class="muted pad">${esc(error)}</div>`
-            : !procs
-              ? `<div class="muted pad">Loading…</div>`
-              : procs
-                  .map((x) => {
-                    const v = sort === "cpu" ? x.cpu : x.memory;
-                    return `<div class="proc">
-                      <div class="p-top"><span class="p-name" title="pid ${x.pid}">${esc(x.name)}</span>
-                        <span class="p-cpu">${pct(x.cpu, 1)}</span><span class="p-mem">${bytes(x.memory)}</span></div>
-                      <div class="p-sub"><span>${esc(x.user)} · pid ${x.pid} · ${x.threads ?? "?"} threads${
-                        x.state === "D" ? ' · <b class="warn">D</b>' : ""
-                      }</span></div>
-                      ${bar(((v || 0) / peak) * 100, sort === "cpu" ? C.cpu : C.mem, "thin plain")}
-                    </div>`;
-                  })
-                  .join("")
-        }</div>`;
-    }
-    return `<section>
-      <div class="sec-head"><span class="label"><ha-icon icon="mdi:format-list-numbered"></ha-icon>Processes</span>
-        <span class="muted small">${p.total ?? "–"} processes · ${p.threads ?? "–"} threads${
-          p.blocked ? ` · <b class="warn">${p.blocked} blocked</b>` : ""
-        }</span></div>
-      ${row("cpu", "mdi:speedometer", "CPU", c, pct(c?.cpu, 1))}
-      ${row("memory", "mdi:memory", "Memory", r, bytes(r?.memory))}
-      ${list}</section>`;
+          <button class="${sort === "memory" ? "on" : ""}" data-action="sort" data-arg="memory">Memory</button>
+          <span class="counts">${p.total ?? "–"} processes · ${p.threads ?? "–"} threads</span></div>
+        <div class="plist">${list}</div>`;
+    };
+    return ["mdi:format-list-numbered", "Processes", summary, body];
   }
 
   _gpu(m) {
     const gpus = m.gpus || [];
-    if (!gpus.length) return "";
-    return gpus
-      .map((g, i) => {
-        const plot =
-          i === 0
-            ? this._plot("gpu", [{ pts: this._series?.gpu, color: C.gpu, fill: true }], pctMax(this._series?.gpu), (v) => pct(v), 40)
-            : "";
-        return `<section><div class="sec-head" data-action="info" data-arg="gpu_${esc(g.id)}_utilization">
-          <span class="label"><ha-icon icon="mdi:expansion-card"></ha-icon>${esc(g.name || "GPU")}</span>
-          <span class="big sm" style="color:${C.gpu}">${pct(g.utilization)}</span></div>
-          ${plot}
-          <div class="meter"><span class="m-name">VRAM</span>${bar(g.memory_percent, C.gpu)}
-            <span class="m-val">${pct(g.memory_percent)}</span><span class="m-sub">${bytes(g.memory_used)} of ${bytes(g.memory_total, 0)}</span></div>
-          <div class="chips">
-            ${num(g.temperature) !== null ? `<span class="chip" style="--c:${tempColor(g.temperature)}">${Math.round(g.temperature)}°C</span>` : ""}
-            ${num(g.power) !== null ? `<span class="chip">${g.power.toFixed(0)} W</span>` : ""}
-            ${num(g.fan) !== null ? `<span class="chip">fan ${pct(g.fan)}</span>` : ""}
-          </div></section>`;
-      })
-      .join("");
+    if (!gpus.length) return null;
+    const g0 = gpus[0];
+    const summary = `${gpus.length > 1 ? `<span class="muted">${gpus.length} GPUs</span>` : ""}
+      <b style="color:${C.gpu}">${pct(g0.utilization)}</b>
+      <span class="muted">VRAM ${pct(g0.memory_percent)}</span>
+      ${num(g0.temperature) !== null ? `<span class="chip" style="--c:${tempColor(g0.temperature)}">${Math.round(g0.temperature)}°C</span>` : ""}`;
+    const body = () =>
+      gpus
+        .map((g, i) => {
+          const plot =
+            i === 0
+              ? this._plot("gpu", [{ pts: this._series?.gpu, color: C.gpu, fill: true }], pctMax(this._series?.gpu), (v) => pct(v), 40)
+              : "";
+          return `<div class="gpu">
+            <div class="row" data-action="info" data-arg="gpu_${esc(g.id)}_utilization"><span>${esc(g.name || "GPU")}</span>
+              <b style="color:${C.gpu}">${pct(g.utilization)}</b></div>
+            ${plot}
+            <div class="meter"><span class="m-name">VRAM</span>${bar(g.memory_percent, C.gpu)}
+              <span class="m-val">${pct(g.memory_percent)}</span><span class="m-sub">${bytes(g.memory_used)} of ${bytes(g.memory_total, 0)}</span></div>
+            <div class="chips">
+              ${num(g.temperature) !== null ? `<span class="chip" style="--c:${tempColor(g.temperature)}">${Math.round(g.temperature)}°C</span>` : ""}
+              ${num(g.power) !== null ? `<span class="chip">${g.power.toFixed(0)} W</span>` : ""}
+              ${num(g.fan) !== null ? `<span class="chip">fan ${pct(g.fan)}</span>` : ""}
+            </div></div>`;
+        })
+        .join("");
+    return ["mdi:expansion-card", "GPU", summary, body];
   }
 
   _pressure(m) {
     const p = m.pressure;
     if (!p) {
-      return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:gauge"></ha-icon>Pressure</span></div>
-        <div class="muted small pad">Not reported: boot the host with <code>psi=1</code>.</div></section>`;
+      return [
+        "mdi:gauge",
+        "Pressure",
+        `<span class="muted">not reported</span>`,
+        () => `<div class="muted small pad">Not reported: boot the host with <code>psi=1</code>.</div>`,
+      ];
     }
     const rows = [
       ["cpu", "CPU", "pressure_cpu"],
       ["memory", "Memory", "pressure_memory"],
       ["io", "I/O", "pressure_io"],
     ];
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:gauge"></ha-icon>Pressure</span>
-      <span class="muted small">time stalled · some / full</span></div>
-      ${rows
-        .map(([k, label, key]) => {
-          const v = p[k] || {};
-          return `<div class="meter" data-action="info" data-arg="${key}"><span class="m-name">${label}</span>
-            ${bar(v.some * 2, C.cpu)}<span class="m-val">${pct(v.some, 1)}</span>
-            <span class="m-sub">${k === "cpu" && !v.full ? "" : `full ${pct(v.full, 1)}`}</span></div>`;
-        })
-        .join("")}</section>`;
+    const summary = rows
+      .map(([k, label]) => {
+        const v = p[k]?.some;
+        return `<span><span class="muted">${label}</span> <b style="color:${level(v, 10, 40) || "inherit"}">${pct(v, v >= 10 ? 0 : 1)}</b></span>`;
+      })
+      .join("");
+    const body = () => `<div class="muted small cap">time stalled · some / full</div>${rows
+      .map(([k, label, key]) => {
+        const v = p[k] || {};
+        return `<div class="meter" data-action="info" data-arg="${key}"><span class="m-name">${label}</span>
+          ${bar(v.some * 2, level(v.some, 10, 40) || C.cpu)}<span class="m-val">${pct(v.some, 1)}</span>
+          <span class="m-sub">${k === "cpu" && !v.full ? "" : `full ${pct(v.full, 1)}`}</span></div>`;
+      })
+      .join("")}`;
+    return ["mdi:gauge", "Pressure", summary, body];
   }
 
   _temps(m) {
@@ -959,53 +1044,68 @@ class HostvaneCard extends HTMLElement {
     // inputs on the same chip are per-core or per-die and only crowd the grid.
     const cpuChips = new Set(all.filter((t) => t.cpu).map((t) => t.chip));
     const temps = all.filter((t) => t.cpu || !cpuChips.has(t.chip));
-    if (!temps.length) return "";
+    if (!temps.length) return null;
     const sorted = [...temps].sort((a, b) => b.cpu - a.cpu || b.celsius - a.celsius);
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:thermometer"></ha-icon>Temperatures</span></div>
-      <div class="temps">${sorted
-        .map((t) => `<div class="temp" data-action="info" data-arg="temp_${esc(t.id)}" style="--c:${tempColor(t.celsius)}">
-          <span class="t-val">${t.celsius.toFixed(0)}°</span>
-          <span class="t-name" title="${esc(`${t.chip} ${t.label}`)}">${esc(tempName(t))}</span></div>`)
-        .join("")}</div></section>`;
+    const cpu = temps.find((t) => t.cpu);
+    const hot = temps.reduce((a, t) => (t.celsius > a.celsius ? t : a), temps[0]);
+    const chip = (t, label) =>
+      `<span class="chip" style="--c:${tempColor(t.celsius)}">${label} ${Math.round(t.celsius)}°C</span>`;
+    const summary = `${cpu ? chip(cpu, "CPU") : ""}${hot !== cpu ? chip(hot, esc(tempName(hot))) : ""}`;
+    const body = () => `<div class="temps">${sorted
+      .map((t) => `<div class="temp" data-action="info" data-arg="temp_${esc(t.id)}" style="--c:${tempColor(t.celsius)}">
+        <span class="t-val">${t.celsius.toFixed(0)}°</span>
+        <span class="t-name" title="${esc(`${t.chip} ${t.label}`)}">${esc(tempName(t))}</span></div>`)
+      .join("")}</div>`;
+    return ["mdi:thermometer", "Temperatures", summary, body];
   }
 
   _disks(m) {
     const all = (m.disks || []).slice().sort((a, b) => (b.busy_percent || 0) - (a.busy_percent || 0));
-    if (!all.length) return "";
+    if (!all.length) return null;
     const busy = (d) => (d.busy_percent || 0) >= 0.05 || d.read_bytes_per_s || d.write_bytes_per_s;
-    const disks = this._idleDisks ? all : all.filter(busy);
-    const idle = all.length - all.filter(busy).length;
-    const unit = "bytes";
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:harddisk-plus"></ha-icon>Disk activity</span>
-      <span class="muted small">busy · read / write</span></div>
-      ${disks
-        .map((d) => `<div class="meter" data-action="info" data-arg="disk_${esc(d.name)}_busy"><span class="m-name">${esc(d.name)}</span>
-          ${bar(d.busy_percent, C.tx)}<span class="m-val">${pct(d.busy_percent)}</span>
-          <span class="m-sub">${rate(d.read_bytes_per_s, unit)} / ${rate(d.write_bytes_per_s, unit)}</span></div>`)
-        .join("")}
-      ${idle ? `<div class="link" data-action="idle">${this._idleDisks ? "Hide" : "Show"} ${idle} idle</div>` : ""}</section>`;
+    const rd = all.reduce((a, d) => a + (num(d.read_bytes_per_s) || 0), 0);
+    const wr = all.reduce((a, d) => a + (num(d.write_bytes_per_s) || 0), 0);
+    const top = all[0];
+    const summary = `<span><span class="muted">R</span> <b>${rate(rd, "bytes")}</b></span>
+      <span><span class="muted">W</span> <b>${rate(wr, "bytes")}</b></span>
+      <span class="muted" title="Busiest disk">${esc(top.name)}</span><b style="color:${level(top.busy_percent) || "inherit"}">${pct(top.busy_percent)}</b>`;
+    const body = () => {
+      const disks = this._idleDisks ? all : all.filter(busy);
+      const idle = all.length - all.filter(busy).length;
+      return `<div class="muted small cap">busy · read / write</div>
+        ${disks
+          .map((d) => `<div class="meter" data-action="info" data-arg="disk_${esc(d.name)}_busy"><span class="m-name">${esc(d.name)}</span>
+            ${bar(d.busy_percent, level(d.busy_percent) || C.tx)}<span class="m-val">${pct(d.busy_percent)}</span>
+            <span class="m-sub">${rate(d.read_bytes_per_s, "bytes")} / ${rate(d.write_bytes_per_s, "bytes")}</span></div>`)
+          .join("")}
+        ${!disks.length ? `<div class="muted small pad">All ${all.length} disks idle.</div>` : ""}
+        ${idle ? `<div class="link" data-action="idle">${this._idleDisks ? "Hide" : "Show"} ${idle} idle</div>` : ""}`;
+    };
+    return ["mdi:harddisk-plus", "Disk activity", summary, body];
   }
 
   _cgroups(m) {
     const groups = m.cgroups || [];
-    if (!groups.length) return "";
+    if (!groups.length) return null;
     const total = m.memory?.total;
     const cores = this._snap?.info?.cpus || 1;
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:docker"></ha-icon>Containers and cgroups</span>
-      <span class="muted small">CPU (of one core) · memory</span></div>
-      ${groups
-        .map((g) => `<div class="meter" data-action="info" data-arg="cgroup_${esc(g.id)}_cpu"><span class="m-name">${esc(g.id)}</span>
-          ${bar((g.cpu_percent || 0) / cores, C.cpu)}<span class="m-val">${pct(g.cpu_percent)}</span>
-          <span class="m-sub">${bytes(g.memory)}${
-            g.memory_max ? ` of ${bytes(g.memory_max, 0)}` : total ? ` · ${pct((g.memory / total) * 100)}` : ""
-          }</span></div>`)
-        .join("")}</section>`;
+    const top = groups.reduce((a, g) => ((g.cpu_percent || 0) > (a.cpu_percent || 0) ? g : a), groups[0]);
+    const summary = `${groups.length > 1 ? `<span class="muted">${groups.length}</span>` : ""}
+      <span class="ell">${esc(top.id)}</span><b>${pct(top.cpu_percent)}</b><span class="muted">${bytes(top.memory)}</span>`;
+    const body = () => `<div class="muted small cap">CPU (of one core) · memory</div>${groups
+      .map((g) => `<div class="meter" data-action="info" data-arg="cgroup_${esc(g.id)}_cpu"><span class="m-name">${esc(g.id)}</span>
+        ${bar((g.cpu_percent || 0) / cores, C.cpu)}<span class="m-val">${pct(g.cpu_percent)}</span>
+        <span class="m-sub">${bytes(g.memory)}${
+          g.memory_max ? ` of ${bytes(g.memory_max, 0)}` : total ? ` · ${pct((g.memory / total) * 100)}` : ""
+        }</span></div>`)
+      .join("")}`;
+    return ["mdi:docker", "Containers and cgroups", summary, body];
   }
 
   _servicesSection(m) {
     const svc = m.services;
     const list = svc?.services || [];
-    if (!list.length) return "";
+    if (!list.length) return null;
     const by = {};
     for (const x of list) (by[x.state] ||= []).push(x);
     const order = ["failed", "crashed", "stopped", "inactive", "starting", "stopping", "running"];
@@ -1019,17 +1119,12 @@ class HostvaneCard extends HTMLElement {
     const summary = states
       .map((s) => `<span class="chip" style="--c:${color(s)}">${by[s].length} ${esc(s)}</span>`)
       .join("");
-    const detail = this._services
-      ? `<div class="svc">${list
-          .slice()
-          .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.name.localeCompare(b.name))
-          .map((x) => `<span class="svc-i" title="${esc(x.state)}"><i style="background:${color(x.state)}"></i>${esc(x.name)}</span>`)
-          .join("")}</div>`
-      : "";
-    return `<section><div class="sec-head clickable" data-action="services">
-      <span class="label"><ha-icon icon="mdi:cog-outline"></ha-icon>Services <span class="muted">${esc(svc.manager || "")}</span></span>
-      <span class="chips">${summary}<ha-icon class="chev" icon="mdi:chevron-${this._services ? "up" : "down"}"></ha-icon></span></div>
-      ${detail}</section>`;
+    const body = () => `<div class="svc">${list
+      .slice()
+      .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.name.localeCompare(b.name))
+      .map((x) => `<span class="svc-i" title="${esc(x.state)}"><i style="background:${color(x.state)}"></i>${esc(x.name)}</span>`)
+      .join("")}</div>`;
+    return ["mdi:cog-outline", `Services${svc.manager ? ` <span class="muted">${esc(svc.manager)}</span>` : ""}`, summary, body];
   }
 
   _system(m, s) {
@@ -1038,28 +1133,35 @@ class HostvaneCard extends HTMLElement {
     const vm = m.vm || {};
     const clock = m.clock || {};
     const boot = m.uptime?.boot_time;
-    const facts = [
-      ["Kernel", esc(s.info?.kernel || "–"), "kernel"],
-      ["Booted", boot ? new Date(boot * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "–", "boot_time"],
-      ["Tasks", `${p.running ?? "–"} running · ${p.blocked ?? 0} blocked · ${p.zombie ?? 0} zombie`, "processes"],
-      ["Swap traffic", `in ${rate(vm.swap_in_bytes_per_s, "bytes")} · out ${rate(vm.swap_out_bytes_per_s, "bytes")}`, "swap_in"],
-      ["OOM kills", `${vm.oom_kills ?? 0}`, "oom_kills"],
-      [
-        "Clock",
-        clock.synced === undefined
-          ? "–"
-          : `${clock.synced ? "synchronised" : '<b class="warn">not synchronised</b>'} · ±${num(clock.est_error_ms)?.toFixed(2) ?? "–"} ms`,
-        "clock",
-      ],
-      ["Open files", pct(k.open_files_percent, 1), "open_files"],
-      ["Connection tracking", pct(k.conntrack_percent, 1), "conntrack"],
-      ["Memory errors", `${k.memory_errors_corrected ?? 0} corrected · ${k.memory_errors_uncorrected ?? 0} uncorrected`, "memory_errors_corrected"],
-      ["Agent", `hostvane ${esc(s.info?.agent_version || "?")} · poll ${s.interval}s`, "status"],
-    ];
-    return `<section><div class="sec-head"><span class="label"><ha-icon icon="mdi:information-outline"></ha-icon>System</span></div>
-      <div class="facts-grid">${facts
+    const flags = [];
+    if (clock.synced === false) flags.push('<b class="warn">clock unsynced</b>');
+    if (vm.oom_kills) flags.push(`<b class="warn">${vm.oom_kills} OOM</b>`);
+    if (k.memory_errors_corrected) flags.push(`<b class="warn">${k.memory_errors_corrected} ECC</b>`);
+    const summary = `<span class="muted ell">${esc(s.info?.kernel || "")}</span>${flags.join("") || '<span class="muted">all normal</span>'}`;
+    const body = () => {
+      const facts = [
+        ["Kernel", esc(s.info?.kernel || "–"), "kernel"],
+        ["Booted", boot ? new Date(boot * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "–", "boot_time"],
+        ["Tasks", `${p.running ?? "–"} running · ${p.blocked ?? 0} blocked · ${p.zombie ?? 0} zombie`, "processes"],
+        ["Swap traffic", `in ${rate(vm.swap_in_bytes_per_s, "bytes")} · out ${rate(vm.swap_out_bytes_per_s, "bytes")}`, "swap_in"],
+        ["OOM kills", `${vm.oom_kills ?? 0}`, "oom_kills"],
+        [
+          "Clock",
+          clock.synced === undefined
+            ? "–"
+            : `${clock.synced ? "synchronised" : '<b class="warn">not synchronised</b>'} · ±${num(clock.est_error_ms)?.toFixed(2) ?? "–"} ms`,
+          "clock",
+        ],
+        ["Open files", pct(k.open_files_percent, 1), "open_files"],
+        ["Connection tracking", pct(k.conntrack_percent, 1), "conntrack"],
+        ["Memory errors", `${k.memory_errors_corrected ?? 0} corrected · ${k.memory_errors_uncorrected ?? 0} uncorrected`, "memory_errors_corrected"],
+        ["Agent", `hostvane ${esc(s.info?.agent_version || "?")} · poll ${s.interval}s`, "status"],
+      ];
+      return `<div class="facts-grid">${facts
         .map(([label, value, key]) => `<div class="fact" data-action="info" data-arg="${key}"><span>${label}</span><span>${value}</span></div>`)
-        .join("")}</div></section>`;
+        .join("")}</div>`;
+    };
+    return ["mdi:information-outline", "System", summary, body];
   }
 }
 
@@ -1097,14 +1199,38 @@ ha-icon { --mdc-icon-size: 18px; }
 .alerts { margin-top: 12px; display: grid; gap: 6px; }
 .alert { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 10px; font-size: 13px; cursor: pointer;
   color: var(--error-color, #db4437); background: color-mix(in srgb, var(--error-color, #db4437) 12%, transparent); }
-.body { margin-top: 14px; display: grid; gap: 14px; transition: opacity .3s; }
+.body { margin-top: 14px; display: grid; gap: 12px; transition: opacity .3s; }
+.folds { display: grid; }
+.fold { border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+.fold:last-child { border-bottom: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+.fold-head { display: grid; grid-template-columns: auto 1fr 20px; align-items: center; gap: 10px; padding: 10px 2px;
+  cursor: pointer; border-radius: 8px; -webkit-tap-highlight-color: transparent; user-select: none; }
+.fold-head:hover { background: color-mix(in srgb, var(--primary-text-color) 4%, transparent); }
+.fold-head .label { white-space: nowrap; }
+.fold-head .chev { transition: transform .2s ease; justify-self: end; }
+.fold.open .fold-head .chev { transform: rotate(180deg); }
+.sum { display: flex; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; overflow: hidden;
+  white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
+.sum > * { flex: none; }
+.sum b { font-weight: 600; }
+.sum .ell { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--secondary-text-color); }
+.sum .chip { padding: 1px 7px; }
+.bar.mini { width: 44px; height: 5px; flex: none; }
+.fold-body { padding: 2px 2px 12px; animation: hv-open .18s ease; }
+@keyframes hv-open { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.fold-body > .plot:first-child { margin-top: 0; }
+.fold-body .row { font-size: 13px; padding: 3px 0; cursor: pointer; }
+.fold-body .row b { font-variant-numeric: tabular-nums; }
+.cap { margin-bottom: 4px; }
+.seg { flex-wrap: wrap; }
+.seg > span:first-child { white-space: nowrap; }
+.seg .counts { margin-left: auto; white-space: nowrap; }
+.gpu + .gpu { margin-top: 12px; }
 .body.dim { opacity: .55; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
 .tile { border-radius: 14px; padding: 12px 12px 10px; cursor: pointer;
   background: color-mix(in srgb, var(--primary-text-color) 4%, transparent); }
-.tile-head, .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.sec-head { margin-bottom: 8px; }
-.sec-head.clickable, .sec-head[data-action] { cursor: pointer; }
+.tile-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--primary-text-color); }
 .label ha-icon { color: var(--secondary-text-color); }
 .big { font-size: 26px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
@@ -1133,13 +1259,6 @@ ha-icon { --mdc-icon-size: 18px; }
 .bar { height: 7px; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); }
 .bar > div { height: 100%; border-radius: 99px; transition: width .6s ease; }
 .bar.thin { height: 3px; margin-top: 5px; }
-.lead { display: grid; grid-template-columns: 20px 58px 1fr auto 18px; align-items: center; gap: 8px; padding: 8px 10px; margin-top: 4px;
-  border-radius: 10px; font-size: 13px; cursor: pointer; background: color-mix(in srgb, var(--primary-text-color) 4%, transparent); }
-.lead.active { background: color-mix(in srgb, var(--primary-color) 12%, transparent); }
-.lead > ha-icon:first-child { color: var(--secondary-text-color); }
-.l-label { color: var(--secondary-text-color); font-size: 12px; }
-.l-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.l-val { font-variant-numeric: tabular-nums; font-weight: 600; }
 .chev { color: var(--secondary-text-color); }
 .plist { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--primary-text-color) 3%, transparent); }
 .seg { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary-text-color); margin-bottom: 6px; }
@@ -1155,7 +1274,6 @@ ha-icon { --mdc-icon-size: 18px; }
 .bar.plain > div { opacity: .75; }
 .warn { color: var(--warning-color, #ffa000); }
 .chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
-.sec-head .chips { margin-top: 0; }
 .chip { --c: var(--secondary-text-color); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
   color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
 .temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }

@@ -153,11 +153,16 @@ type: custom:hostvane-card
 device_id: 0123456789abcdef0123456789abcdef
 ```
 
-By default it shows CPU, memory, network, storage and the top processes, with
-charts of the last six hours. Tap the top CPU or memory process for the top
-ten, sortable either way; tap **Show more** for pressure, temperatures, GPUs,
-disk activity, cgroups, services and system details. Problems (hung tasks,
-failed services, an unsynchronised clock) always show at the top.
+By default it shows CPU and memory tiles with charts of the last six hours,
+then network, storage and processes as folds: each is one line with a summary
+(the total traffic, the fullest filesystem, the top process) that opens to the
+detail on a tap. Network starts open. The processes fold opens to the top ten,
+sortable by CPU or memory. **Show more** adds folds for pressure, temperatures,
+GPUs, disk activity, cgroups, services and system details, each summarised the
+same way: disk activity, for instance, shows the total read and write rate and
+the busiest disk, and opens to every disk. Each browser remembers which folds
+it left open, per host. Problems (hung tasks, failed services, an
+unsynchronised clock) always show at the top.
 
 | Option | Default | |
 |---|---|---|
@@ -167,6 +172,7 @@ failed services, an unsynchronised clock) always show at the top.
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
 | `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown. Others: `pressure`, `temperatures`, `gpu`, `disks`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
+| `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
 | `network_unit` | `bits` | `bits` or `bytes` per second. |
 
