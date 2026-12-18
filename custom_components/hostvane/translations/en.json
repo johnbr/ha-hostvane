@@ -91,6 +91,9 @@
       "cpu_usage": {
         "name": "CPU usage"
       },
+      "cpu_peak": {
+        "name": "CPU usage (peak)"
+      },
       "cpu_iowait": {
         "name": "CPU iowait"
       },

@@ -8,7 +8,8 @@ The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It r
 
 ## What it reports
 
-- CPU usage, user, system, iowait and steal, averaged over the exact window the caller asks for. Iowait is not counted as busy.
+- CPU usage, user, system, iowait and steal, averaged over the exact window the caller asks for. Iowait is not counted as busy. Also the CPU peak: the highest 10-second reading within that window.
+- A day of 10-second history for CPU, iowait, memory and each interface's traffic, kept in memory for charts.
 - Load averages.
 - Memory and swap.
 - Usage of each real filesystem. Bind mounts are reported once; container, kubelet and pseudo filesystems are skipped.
@@ -119,7 +120,7 @@ The pairing string carries the API token, so treat it like a password.
 
 Each host becomes one device, named after its short hostname, so entity ids look like `sensor.myhost_cpu_usage`. What gets created:
 
-- **Enabled by default:** status (see below), CPU usage and iowait, 1- and 15-minute load, memory usage, swap usage (only when the host has swap), boot time, usage for each filesystem, receive and send rate for each interface, the CPU temperature, and the kernel release.
+- **Enabled by default:** status (see below), CPU usage, CPU usage (peak) and iowait, 1- and 15-minute load, memory usage, swap usage (only when the host has swap), boot time, usage for each filesystem, receive and send rate for each interface, the CPU temperature, and the kernel release.
 - **Disabled by default:** everything else, such as per-state CPU, memory in bytes, free space, interface error and drop counters, and every other temperature.
 
 Filesystems and interfaces that appear later get entities without a reload.
@@ -141,6 +142,41 @@ Home Assistant keeps one long-poll request open to each agent. The agent answers
 The poll interval defaults to 60 s, as Glances' did (each fast reading changes on nearly every poll, so the interval sets the recorder load) and can be set from 10 to 600 s in the integration's options. Rates are averaged over exactly one interval, so a reading is never a stale or partial average.
 
 If the agent's state directory is wiped, the token and certificate change, and Home Assistant asks you to pair again. If the host moves to a new address, use **Reconfigure** with a fresh pairing string.
+
+## The card
+
+The integration ships a Lovelace card; there is nothing else to install. Add
+it from the card picker ("hostvane host") and choose a host, or in YAML:
+
+```yaml
+type: custom:hostvane-card
+device_id: 0123456789abcdef0123456789abcdef
+```
+
+By default it shows CPU, memory, network, storage and the top processes, with
+charts of the last six hours. Tap the top CPU or memory process for the top
+ten, sortable either way; tap **Show more** for pressure, temperatures, GPUs,
+disk activity, cgroups, services and system details. Problems (hung tasks,
+failed services, an unsynchronised clock) always show at the top.
+
+| Option | Default | |
+|---|---|---|
+| `device_id` | required | The host's device. |
+| `name` | the entry's title | |
+| `hours_to_show` | `6` | Chart history, 1-168 hours. |
+| `process_count` | `10` | Rows in the expanded process list, 3-50. |
+| `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown. Others: `pressure`, `temperatures`, `gpu`, `disks`, `cgroups`, `services`, `system`. |
+| `show_more` | `true` | Whether **Show more** reveals the other sections. |
+| `network` | the first interface | Which interface to chart. |
+| `network_unit` | `bits` | `bits` or `bytes` per second. |
+
+The card reads the host's live readings from the integration, so it shows
+readings whose entities are disabled. Its CPU, memory and network charts use
+the agent's 10-second readings for the last day: the integration fetches the
+new ones with each poll and keeps them in memory, never in the recorder, so
+they cost no database rows. Anything older (a longer `hours_to_show`, or the
+time before the agent was installed) comes from the recorder history of the
+CPU, memory and network entities, so those must be enabled for it to appear.
 
 ## Configuration
 
@@ -164,7 +200,8 @@ All responses are JSON. Every route except `/v1/health` needs an `Authorization:
 |---|---|
 | `GET /v1/health` | `{"status":"ok","api":1}`: nothing about the host |
 | `GET /v1/info` | Identity (hostname, OS, kernel, hardware, boot id) and the inventory of filesystems, interfaces and temperature sensors |
-| `GET /v1/metrics?window=30` | Every reading. Rates are averaged over `window` seconds (5–900) |
+| `GET /v1/metrics?window=30&history_since=T` | Every reading. Rates are averaged over `window` seconds (5–900). With `history_since` (a Unix time; `0` for all), also `history`: the 10-second points newer than `T`, as for `/v1/history` |
+| `GET /v1/history?since=T` | The 10-second points newer than `T` (at most a day), as columns: `t`, `cpu`, `iowait`, `memory` (percent) and per-interface `rx`/`tx` (bytes/s); `null` where a reading was missing |
 | `GET /v1/processes?sort=cpu\|memory&state=D&limit=50` | The last process scan: every process (or those in one state), plus the hung tasks |
 | `GET /metrics` | Prometheus text format, when `prometheus = true` |
 | `GET /v1/events?instance=I&since=N&timeout=55` | Long-poll. Answers as soon as there is an event newer than `since`, or after `timeout` seconds (at most 120). Events are `started`, `stopping` (with `reason`: `reboot`, `shutdown` or `service`), `suspend`, `resume` (with `slept`) and `hung_task` (with the task in `reason`). A missing or old `instance` means the agent restarted since: the answer is marked `reset` and carries every event it still holds. `suspending` is true between a suspend announcement and the actual sleep. |

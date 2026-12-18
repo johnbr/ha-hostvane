@@ -163,7 +163,7 @@ pub fn route(api: &Api, req: &Request) -> Response {
             // Deliberately says nothing about the host: it is unauthenticated.
             Response::json(200, &serde_json::json!({ "status": "ok", "api": API_VERSION }))
         }
-        "/v1/info" | "/v1/metrics" | "/v1/events" | "/v1/processes" | "/metrics" => {
+        "/v1/info" | "/v1/metrics" | "/v1/history" | "/v1/events" | "/v1/processes" | "/metrics" => {
             if !get {
                 return method_not_allowed("GET");
             }
@@ -178,6 +178,11 @@ pub fn route(api: &Api, req: &Request) -> Response {
                 events(api, req)
             } else if req.path == "/v1/processes" {
                 processes(api, req)
+            } else if req.path == "/v1/history" {
+                match since_param(req, "since") {
+                    Ok(since) => Response::json(200, &api.shared.history(since.unwrap_or(0.0))),
+                    Err(r) => r,
+                }
             } else if req.path == "/metrics" {
                 if !api.shared.prometheus {
                     return Response::error(404, "not found (set prometheus = true to serve /metrics)");
@@ -192,10 +197,25 @@ pub fn route(api: &Api, req: &Request) -> Response {
                         _ => return Response::error(400, "window must be a positive number of seconds"),
                     },
                 };
-                Response::json(200, &api.shared.metrics(window))
+                let since = match since_param(req, "history_since") {
+                    Ok(s) => s,
+                    Err(r) => return r,
+                };
+                let mut m = api.shared.metrics(window);
+                m.history = since.map(|s| api.shared.history(s));
+                Response::json(200, &m)
             }
         }
         _ => Response::error(404, "not found"),
+    }
+}
+
+/// A wall-clock time in seconds since the epoch; absent is `None`.
+fn since_param(req: &Request, name: &str) -> Result<Option<f64>, Response> {
+    match req.param(name).map(str::parse::<f64>) {
+        None => Ok(None),
+        Some(Ok(v)) if v.is_finite() && v >= 0.0 => Ok(Some(v)),
+        Some(_) => Err(Response::error(400, &format!("{name} must be a time in seconds since the epoch"))),
     }
 }
 

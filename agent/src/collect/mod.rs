@@ -14,6 +14,7 @@ pub mod cpu;
 pub mod disk;
 pub mod fs;
 pub mod gpu;
+pub mod history;
 pub mod hwmon;
 pub mod mem;
 pub mod net;
@@ -59,6 +60,7 @@ pub struct FastState {
     pub mem: Option<mem::MemInfo>,
     pub suspends: u32,
     pub last_resume: Option<f64>,
+    pub history: history::History,
 }
 
 #[derive(Debug, Default)]
@@ -132,7 +134,7 @@ impl Shared {
             psi_status: "unavailable",
             processes_enabled: false,
             prometheus: false,
-            fast: Mutex::default(),
+            fast: Mutex::new(FastState { history: history::History::new(interval), ..Default::default() }),
             slow: Mutex::default(),
             procs: Mutex::default(),
             gpu: Mutex::default(),
@@ -282,6 +284,8 @@ pub fn record(shared: &Shared, sample: FastSample, load: Option<mem::LoadAvg>, m
     if meminfo.is_some() {
         st.mem = meminfo;
     }
+    let FastState { ring, history, mem, .. } = &mut *st;
+    history.observe(ring, mem.as_ref());
     tick
 }
 
@@ -463,6 +467,8 @@ pub struct Metrics {
     /// the agent has run that long).
     pub window: Option<f64>,
     pub cpu: Option<cpu::CpuUsage>,
+    /// Highest 10-s CPU usage within the window, percent.
+    pub cpu_peak: Option<f64>,
     pub load: Option<mem::LoadAvg>,
     pub memory: Option<mem::MemReport>,
     pub filesystems: Vec<fs::FsUsage>,
@@ -482,6 +488,9 @@ pub struct Metrics {
     pub uptime: Uptime,
     pub suspend: Suspend,
     pub collectors: Collectors,
+    /// Fine-step points since `?history_since=`, when asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<history::Series>,
 }
 
 /// Pick `(base, newest)` so the span is the requested window: the latest
@@ -505,7 +514,7 @@ impl Shared {
     pub fn metrics(&self, window: f64) -> Metrics {
         let window = window.clamp(self.interval, MAX_WINDOW);
         let now = monotonic();
-        let (cpu, net, span, load, memory, fast_age, suspend, pressure, vm, disks, cgroups) = {
+        let ((cpu, cpu_peak), net, span, load, memory, fast_age, suspend, pressure, vm, disks, cgroups) = {
             let st = lock(&self.fast);
             let picked = pick(&st.ring, window);
             let span = picked.map(|(a, b)| round(b.mono - a.mono, 1));
@@ -556,8 +565,9 @@ impl Shared {
                     .collect(),
             };
             let fast_age = st.ring.back().map(|s| round(now - s.mono, 1));
+            let cpu_peak = st.history.cpu_peak(wall(), window);
             (
-                cpu,
+                (cpu, cpu_peak),
                 net,
                 span,
                 st.load,
@@ -598,6 +608,7 @@ impl Shared {
             boot_id: self.identity.boot_id.clone(),
             window: span,
             cpu,
+            cpu_peak,
             load,
             memory,
             filesystems,
@@ -623,7 +634,13 @@ impl Shared {
                 gpu_age,
                 gpu_error,
             },
+            history: None,
         }
+    }
+
+    /// `/v1/history`: the fine-step points newer than `since` (wall time).
+    pub fn history(&self, since: f64) -> history::Series {
+        lock(&self.fast).history.since(since)
     }
 
     /// `/v1/processes`: the last scan's table, filtered and sorted.
@@ -706,6 +723,7 @@ impl Shared {
             "vm",
             "clock",
             "cgroups",
+            "history",
         ];
         if self.psi_status == "ok" {
             capabilities.push("pressure");

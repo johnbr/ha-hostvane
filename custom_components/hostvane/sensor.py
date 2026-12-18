@@ -159,6 +159,13 @@ def _boot_time(d: Data) -> Any:
 
 HOST_SENSORS: tuple[HostvaneSensorDescription, ...] = (
     _pct("cpu_usage", value_fn=_get("cpu", "usage"), hold_missing=True),
+    # The highest 10-s reading within each poll: bursts a 1-min average hides.
+    _pct(
+        "cpu_peak",
+        value_fn=lambda d: d.get("cpu_peak"),
+        exists_fn=lambda d: "cpu_peak" in d,
+        hold_missing=True,
+    ),
     _pct("cpu_iowait", value_fn=_get("cpu", "iowait"), hold_missing=True),
     _pct(
         "cpu_user",

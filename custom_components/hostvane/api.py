@@ -92,6 +92,15 @@ class HostvaneClient:
             params["instance"] = instance
         return await self._get("/v1/events", params, timeout=wait + REQUEST_TIMEOUT)
 
-    async def metrics(self, window: int) -> dict[str, Any]:
+    async def metrics(
+        self, window: int, history_since: float | None = None
+    ) -> dict[str, Any]:
         """Every reading, rates averaged over `window` seconds."""
-        return await self._get("/v1/metrics", {"window": str(window)})
+        params = {"window": str(window)}
+        if history_since is not None:
+            params["history_since"] = repr(history_since)
+        return await self._get("/v1/metrics", params)
+
+    async def processes(self, sort: str, limit: int) -> dict[str, Any]:
+        """The last process scan, sorted by cpu or memory."""
+        return await self._get("/v1/processes", {"sort": sort, "limit": str(limit)})
