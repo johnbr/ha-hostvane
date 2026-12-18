@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/johnbr/ha-hostvane/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* a Lovelace card for each host, with 10-second chart history and a CPU peak sensor ([#6](https://github.com/johnbr/ha-hostvane/issues/6)) ([9ac5fcf](https://github.com/johnbr/ha-hostvane/commit/9ac5fcfa04e21b061d0f1f5aa5e2719bde701fe3))
+
 ## [0.3.0](https://github.com/johnbr/ha-hostvane/compare/v0.2.0...v0.3.0) (2026-12-15)
 
 
