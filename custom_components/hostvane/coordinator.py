@@ -28,6 +28,7 @@ from .const import (
     STATE_REBOOTING,
     STATE_STOPPED,
 )
+from .history import HistoryBuffer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.state_since: datetime = dt_util.utcnow()
         self._store = store
         self._instance: str | None = None
+        self.history = HistoryBuffer()
         self._seq = 0
         super().__init__(
             hass,
@@ -96,6 +98,11 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def window(self) -> int:
         """Average rates over exactly one normal poll interval."""
         return self.normal_interval
+
+    @property
+    def supports_history(self) -> bool:
+        """Agents before 0.4 keep no fine-step history."""
+        return "history" in (self.info.get("capabilities") or [])
 
     @property
     def supports_events(self) -> bool:
@@ -151,7 +158,12 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            data = await self.client.metrics(self.window)
+            if self.supports_history:
+                data = await self.client.metrics(self.window, self.history.last_t)
+                # The card's, never an entity's or the cache's.
+                self.history.extend(data.pop("history", None) or {})
+            else:
+                data = await self.client.metrics(self.window)
             if data.get("boot_id") != self.info.get("boot_id"):
                 await self._refresh_info()
         except HostvaneAuthError as err:
