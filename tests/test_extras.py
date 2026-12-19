@@ -39,6 +39,17 @@ TOP = [
         "memory": 70_000_000,
         "threads": 15,
     },
+    {
+        "pid": 12,
+        "name": "cc1plus",
+        "user": "portage",
+        "state": "R",
+        "cpu": 1.5,
+        "memory": 300_000_000,
+        "threads": 3,
+        "via": "ninja",
+        "count": 3,
+    },
 ]
 
 EXTRA: dict[str, Any] = {
@@ -153,7 +164,11 @@ async def test_extra_entities(
     assert top.state == "4.3"
     assert top.attributes["process"] == "homeassistant (python3.14)"
     assert top.attributes["user"] == "homeassistant"
-    assert len(top.attributes["processes"]) == 2
+    assert "via" not in top.attributes
+    assert len(top.attributes["processes"]) == 3
+    assert "via" not in top.attributes["processes"][0]
+    assert top.attributes["processes"][2]["via"] == "ninja"
+    assert top.attributes["processes"][2]["count"] == 3
     assert s("binary_sensor.norm_hung_tasks").state == "off"
     assert s("binary_sensor.norm_services").state == "off"
     assert s("binary_sensor.norm_clock_synchronization").state == "off"

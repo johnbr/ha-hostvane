@@ -959,9 +959,11 @@ class HostvaneCard extends HTMLElement {
                 return `<div class="proc">
                   <div class="p-top"><span class="p-name" title="pid ${x.pid}">${esc(x.name)}</span>
                     <span class="p-cpu">${pct(x.cpu, 1)}</span><span class="p-mem">${bytes(x.memory)}</span></div>
-                  <div class="p-sub"><span>${esc(x.user)} · pid ${x.pid} · ${x.threads ?? "?"} threads${
-                    x.state === "D" ? ' · <b class="warn">D</b>' : ""
-                  }</span></div>
+                  <div class="p-sub"><span>${
+                    x.via
+                      ? `${esc(x.user)} · short-lived, via ${esc(x.via)} (pid ${x.pid})${x.count ? ` · ${x.count} running` : ""}`
+                      : `${esc(x.user)} · pid ${x.pid} · ${x.threads ?? "?"} threads`
+                  }${x.state === "D" ? ' · <b class="warn">D</b>' : ""}</span></div>
                   ${bar(((v || 0) / peak) * 100, sort === "cpu" ? C.cpu : C.mem, "thin plain")}
                 </div>`;
               })
