@@ -6,6 +6,11 @@ The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It r
 
 > **Status:** early development. The agent API is at v1.
 
+<p align="center">
+  <img src="docs/images/card-default-light.png" alt="The hostvane card for a server, light theme" width="380">
+  <img src="docs/images/card-default-dark.png" alt="The hostvane card for a workstation, dark theme" width="380">
+</p>
+
 ## What it reports
 
 - CPU usage, user, system, iowait and steal, averaged over the exact window the caller asks for. Iowait is not counted as busy. Also the CPU peak: the highest 10-second reading within that window.
@@ -163,6 +168,15 @@ same way: disk activity, for instance, shows the total read and write rate and
 the busiest disk, and opens to every disk. Each browser remembers which folds
 it left open, per host. Problems (hung tasks, failed services, an
 unsynchronised clock) always show at the top.
+
+| Show more, every fold closed | The process list, sortable by CPU or memory |
+|---|---|
+| <img src="docs/images/card-more-dark.png" alt="Show more: every section folded to its one-line summary" width="380"> | <img src="docs/images/card-processes-light.png" alt="The processes fold open to the top ten by CPU" width="380"> |
+| **Storage and disk activity open** | **GPU and temperatures open** |
+| <img src="docs/images/card-disks-light.png" alt="Storage per filesystem and disk activity per disk, with idle disks folded away" width="380"> | <img src="docs/images/card-gpu-dark.png" alt="An NVIDIA GPU with its own chart, and every temperature sensor" width="380"> |
+
+The screenshots use real readings from two hosts, with host, user, mount and
+process names changed.
 
 | Option | Default | |
 |---|---|---|
