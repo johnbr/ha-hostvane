@@ -120,8 +120,23 @@ def _top_attrs(kind: str) -> Callable[[Data], dict[str, Any] | None]:
             "process": lead.get("name"),
             "pid": lead.get("pid"),
             "user": lead.get("user"),
+            # A group of short-lived processes: the parent that ran them.
+            **({"via": lead["via"]} if lead.get("via") else {}),
             "processes": [
-                {k: p.get(k) for k in ("name", "pid", "user", "cpu", "memory", "state")}
+                {
+                    k: p.get(k)
+                    for k in (
+                        "name",
+                        "pid",
+                        "user",
+                        "cpu",
+                        "memory",
+                        "state",
+                        "via",
+                        "count",
+                    )
+                    if k in p or k not in ("via", "count")
+                }
                 for p in top
             ],
         }

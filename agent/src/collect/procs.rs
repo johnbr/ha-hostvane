@@ -13,6 +13,14 @@
 //!   time).
 //! * `stat` and `status` don't take that lock.
 //!
+//! CPU is measured per process between two scans, so a process that starts
+//! and exits between scans (a compiler, run once per source file) would never
+//! show. Two things catch it: a process born since the previous scan counts
+//! everything it has used, and a parent's `cutime`/`cstime` growth (what its
+//! children used before it reaped them), less what was already counted for
+//! the children seen exiting, becomes a group row named after the children,
+//! e.g. `cc1plus` via `ninja`, with the live ones of that name folded in.
+//!
 //! A hung task is one in D at every scan, with no context switch between
 //! scans, for `hung_after` seconds. The context-switch test is what the
 //! kernel's own detector (`CONFIG_DETECT_HUNG_TASK`) uses: a busy disk
@@ -25,7 +33,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::config::{ProcConfig, ProcNames};
-use crate::util::{Root, monotonic, round};
+use crate::util::{Root, boottime, monotonic, round};
 
 /// Kernel thread (`PF_KTHREAD` in the stat flags field).
 const PF_KTHREAD: u64 = 0x0020_0000;
@@ -69,7 +77,10 @@ pub struct Stat {
     pub comm: String,
     pub state: char,
     pub flags: u64,
+    pub ppid: u32,
     pub ticks: u64,
+    /// CPU of the children this process has reaped (`cutime` + `cstime`).
+    pub cticks: u64,
     pub threads: u32,
     pub start: u64,
     pub rss_pages: u64,
@@ -90,8 +101,10 @@ pub fn parse_stat(line: &str) -> Option<Stat> {
         pid,
         comm,
         state: f[0].chars().next()?,
+        ppid: n(1) as u32,
         flags: n(6),
         ticks: n(11) + n(12),
+        cticks: n(13) + n(14),
         threads: n(17) as u32,
         start: n(19),
         rss_pages: n(21),
@@ -172,6 +185,13 @@ pub struct Process {
     /// Only with `names = "full"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// A group row: short-lived children of the process named here (whose
+    /// pid this row carries), counted since the previous scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// In a group row, how many of them were running at the scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -202,6 +222,18 @@ pub struct Snapshot {
     pub hung: Vec<Hung>,
 }
 
+/// Counters at the previous scan.
+#[derive(Clone, Copy)]
+struct Prev {
+    ticks: u64,
+    cticks: u64,
+    ppid: u32,
+}
+
+/// Group rows below this share of the machine are left out: a shell running
+/// the odd command is not news.
+const GROUP_MIN_PCT: f64 = 0.5;
+
 /// Display name, full command line (only with `names = "full"`), uid.
 type Naming = (String, Option<String>, Option<u32>);
 
@@ -217,9 +249,14 @@ pub struct ProcessCollector {
     page: u64,
     ncpu: f64,
     buf: String,
-    /// (pid, start time) → CPU ticks at the previous scan.
-    prev: HashMap<(u32, u64), u64>,
+    /// (pid, start time) → counters at the previous scan.
+    prev: HashMap<(u32, u64), Prev>,
     prev_mono: Option<f64>,
+    /// CLOCK_BOOTTIME of the previous scan in ticks, the clock of a
+    /// process's start time.
+    prev_boot: Option<u64>,
+    /// (pid, start time) → the name its last group row had.
+    labels: HashMap<(u32, u64), String>,
     /// (pid, start time) → display name, command line, uid.
     names: HashMap<(u32, u64), Naming>,
     /// (tid, start time) of tasks in D.
@@ -256,6 +293,8 @@ impl ProcessCollector {
             buf: String::with_capacity(1024),
             prev: HashMap::new(),
             prev_mono: None,
+            prev_boot: None,
+            labels: HashMap::new(),
             names: HashMap::new(),
             dstate: HashMap::new(),
             announced: HashSet::new(),
@@ -338,13 +377,129 @@ impl ProcessCollector {
         (held >= self.cfg.hung_after).then_some(held)
     }
 
+    /// Ticks over `dt` seconds as a percent of the whole machine.
+    fn pct(&self, ticks: u64, dt: f64) -> f64 {
+        round(ticks as f64 / self.clk_tck / dt / self.ncpu * 100.0, 2)
+    }
+
+    /// Add a group row for each process whose children used CPU between
+    /// scans that no row shows: what it reaped (`aux`'s third field), less
+    /// the counters already seen for the children that exited.
+    fn group_children(
+        &mut self,
+        procs: &mut Vec<Process>,
+        aux: &[((u32, u64), u32, u64, bool)],
+        cur: &HashMap<(u32, u64), Prev>,
+        dt: f64,
+    ) {
+        let mut seen_exit: HashMap<u32, u64> = HashMap::new();
+        for (k, p) in &self.prev {
+            if !cur.contains_key(k) {
+                *seen_exit.entry(p.ppid).or_default() += p.ticks + p.cticks;
+            }
+        }
+        // A reparented orphan is subtracted from its old parent, so its
+        // reaper can be over-credited: never more than the whole machine.
+        let cap = (dt * self.clk_tck * self.ncpu) as u64;
+        let mut kids: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, a) in aux.iter().enumerate() {
+            kids.entry(a.1).or_default().push(i);
+        }
+        let mut drop: HashSet<usize> = HashSet::new();
+        let mut groups: Vec<Process> = Vec::new();
+        for (i, &(key, _, reaped, _)) in aux.iter().enumerate() {
+            let pid = key.0;
+            let ticks = reaped.saturating_sub(seen_exit.get(&pid).copied().unwrap_or(0)).min(cap);
+            let cpu = self.pct(ticks, dt);
+            if cpu < GROUP_MIN_PCT {
+                continue;
+            }
+            // Its live descendants; only direct children for init and kernel
+            // threads, which adopt orphans from everywhere.
+            let max_depth = if pid == 1 || procs[i].kernel { 1 } else { 8 };
+            let mut desc: Vec<usize> = Vec::new();
+            let mut stack: Vec<(usize, u8)> =
+                kids.get(&pid).map_or(Vec::new(), |v| v.iter().map(|&j| (j, 1)).collect());
+            while let Some((j, depth)) = stack.pop() {
+                if j == i || desc.len() >= 4096 {
+                    continue;
+                }
+                desc.push(j);
+                if depth < max_depth
+                    && let Some(v) = kids.get(&aux[j].0.0)
+                {
+                    stack.extend(v.iter().map(|&c| (c, depth + 1)));
+                }
+            }
+            // Name the group after the descendants born since the previous
+            // scan with the most CPU (then the most of them): the compilers
+            // running at the scan are the program that came and went.
+            let mut tally: HashMap<&str, (f64, u32)> = HashMap::new();
+            for &j in desc.iter().filter(|&&j| aux[j].3) {
+                let t = tally.entry(procs[j].name.as_str()).or_default();
+                t.0 += procs[j].cpu;
+                t.1 += 1;
+            }
+            let best = tally
+                .iter()
+                .max_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.1.1.cmp(&b.1.1)).then(b.0.cmp(a.0)))
+                .map(|(n, _)| n.to_string());
+            let parent = &procs[i];
+            let label = match best {
+                Some(n) => n,
+                None => self.labels.get(&key).cloned().unwrap_or_else(|| format!("{} children", parent.name)),
+            };
+            self.labels.insert(key, label.clone());
+            let mut g = Process {
+                pid,
+                name: label.clone(),
+                user: parent.user.clone(),
+                state: 'S',
+                cpu,
+                memory: 0,
+                threads: 0,
+                kernel: false,
+                command: None,
+                via: Some(parent.name.clone()),
+                count: Some(0),
+            };
+            // Fold in the live ones of that name.
+            for &j in &desc {
+                if procs[j].name == label && drop.insert(j) {
+                    g.cpu += procs[j].cpu;
+                    g.memory += procs[j].memory;
+                    g.threads += procs[j].threads;
+                    g.count = g.count.map(|c| c + 1);
+                    if procs[j].state == 'R' {
+                        g.state = 'R';
+                    }
+                }
+            }
+            g.cpu = round(g.cpu, 2);
+            groups.push(g);
+        }
+        if !drop.is_empty() {
+            let mut i = 0;
+            procs.retain(|_| {
+                i += 1;
+                !drop.contains(&(i - 1))
+            });
+        }
+        procs.extend(groups);
+    }
+
     pub fn scan(&mut self) -> ScanResult {
         let t0 = Instant::now();
         let now = monotonic();
         self.refresh_users(now);
+        let boot = (boottime() * self.clk_tck) as u64;
         let dt = self.prev_mono.map(|p| now - p).filter(|d| *d > 0.0);
+        let prev_boot = self.prev_boot;
         let mut snap = Snapshot::default();
-        let mut cur: HashMap<(u32, u64), u64> = HashMap::with_capacity(self.prev.len().max(256));
+        // Per row of snap.processes: key, ppid, reaped-children ticks, born
+        // since the previous scan.
+        let mut aux: Vec<((u32, u64), u32, u64, bool)> = Vec::new();
+        let mut cur: HashMap<(u32, u64), Prev> = HashMap::with_capacity(self.prev.len().max(256));
         let mut live_d: HashSet<(u32, u64)> = HashSet::new();
         let mut hung: Vec<((u32, u64), Hung)> = Vec::new();
 
@@ -398,13 +553,21 @@ impl ProcessCollector {
             }
 
             let key = (pid, st.start);
-            cur.insert(key, st.ticks);
-            let cpu = match (dt, self.prev.get(&key)) {
-                (Some(dt), Some(&p)) if st.ticks >= p => {
-                    round((st.ticks - p) as f64 / self.clk_tck / dt / self.ncpu * 100.0, 2)
-                }
+            cur.insert(key, Prev { ticks: st.ticks, cticks: st.cticks, ppid: st.ppid });
+            // Ticks used since the previous scan, own and reaped children's.
+            let born = !self.prev.contains_key(&key) && prev_boot.is_some_and(|b| st.start > b);
+            let used = match self.prev.get(&key) {
+                Some(p) if st.ticks >= p.ticks => Some((st.ticks - p.ticks, st.cticks.saturating_sub(p.cticks))),
+                Some(_) => None,
+                // Born since the previous scan: all of it is in the window.
+                None if born => Some((st.ticks, st.cticks)),
+                None => None,
+            };
+            let cpu = match (dt, used) {
+                (Some(dt), Some((own, _))) => self.pct(own, dt),
                 _ => 0.0,
             };
+            aux.push((key, st.ppid, used.map_or(0, |u| u.1), born));
             snap.processes.push(Process {
                 pid,
                 name,
@@ -415,7 +578,12 @@ impl ProcessCollector {
                 threads: st.threads,
                 kernel: st.flags & PF_KTHREAD != 0,
                 command,
+                via: None,
+                count: None,
             });
+        }
+        if let Some(dt) = dt {
+            self.group_children(&mut snap.processes, &aux, &cur, dt);
         }
 
         // Forget what has exited.
@@ -425,8 +593,10 @@ impl ProcessCollector {
             hung.iter().filter(|(k, _)| !self.announced.contains(k)).map(|(_, h)| h.clone()).collect();
         self.announced = hung.iter().map(|(k, _)| *k).collect();
         let mut hung: Vec<Hung> = hung.into_iter().map(|(_, h)| h).collect();
+        self.labels.retain(|k, _| cur.contains_key(k));
         self.prev = cur;
         self.prev_mono = Some(now);
+        self.prev_boot = Some(boot);
 
         snap.processes.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.memory.cmp(&a.memory)));
         hung.sort_by(|a, b| b.seconds.total_cmp(&a.seconds));
@@ -530,5 +700,27 @@ mod tests {
         let second = c.scan().snapshot;
         assert!(second.cpu_window.is_some());
         assert_eq!(second.summary(3).top_cpu.len(), 3);
+    }
+
+    #[test]
+    fn counts_children_that_came_and_went() {
+        let mut c = ProcessCollector::new(Root::new("/"), ProcConfig::default());
+        c.scan();
+        // Children that start, burn CPU and are reaped between two scans.
+        let t0 = Instant::now();
+        while t0.elapsed().as_millis() < 400 {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"])
+                .status()
+                .unwrap();
+        }
+        let snap = c.scan().snapshot;
+        let me = std::process::id();
+        let g = snap.processes.iter().find(|p| p.pid == me && p.via.is_some()).expect("a group row for our children");
+        assert!(g.name.ends_with(" children"), "{}", g.name);
+        assert!(g.cpu >= GROUP_MIN_PCT, "{}", g.cpu);
+        assert_eq!(g.count, Some(0));
+        let total: f64 = snap.processes.iter().map(|p| p.cpu).sum();
+        assert!(total <= 100.5, "never more than the machine: {total}");
     }
 }
