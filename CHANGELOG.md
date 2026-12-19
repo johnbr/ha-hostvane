@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/johnbr/ha-hostvane/compare/v0.5.0...v0.5.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **agent:** count short-lived processes in the top CPU list ([#11](https://github.com/johnbr/ha-hostvane/issues/11)) ([1075acf](https://github.com/johnbr/ha-hostvane/commit/1075acf544c8bb307e0b21bd946fdc3f9f0866fe))
+
 ## [0.5.0](https://github.com/johnbr/ha-hostvane/compare/v0.4.0...v0.5.0) (2026-12-19)
 
 
