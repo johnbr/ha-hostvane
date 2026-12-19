@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/johnbr/ha-hostvane/compare/v0.4.0...v0.5.0) (2026-12-19)
+
+
+### Features
+
+* **card:** every section under the CPU and memory tiles folds to a one-line summary ([#8](https://github.com/johnbr/ha-hostvane/issues/8)) ([dba77ce](https://github.com/johnbr/ha-hostvane/commit/dba77ce63aa5008b6c0e53d0149f98b3f0e544ef))
+
 ## [0.4.0](https://github.com/johnbr/ha-hostvane/compare/v0.3.0...v0.4.0) (2026-12-18)
 
 
