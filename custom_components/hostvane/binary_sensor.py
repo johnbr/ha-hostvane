@@ -1,4 +1,4 @@
-"""Binary sensors for one host: hung tasks, services, clock."""
+"""Binary sensors for one host: hung tasks, services, clock, disk health."""
 
 from __future__ import annotations
 
@@ -45,6 +45,21 @@ def _clock_problem(d: Data) -> bool | None:
     return None if synced is None else not synced
 
 
+def _smart_disks(d: Data) -> list[dict[str, Any]] | None:
+    smart = get("smart")(d)
+    if not isinstance(smart, dict):
+        return None
+    return [x for x in smart.get("disks") or [] if isinstance(x, dict)]
+
+
+def _unhealthy(d: Data) -> list[dict[str, Any]]:
+    return [
+        {"name": x.get("name"), "status": x.get("status"), "reasons": x.get("reasons")}
+        for x in _smart_disks(d) or []
+        if x.get("status") in ("warn", "fail")
+    ]
+
+
 HOST_BINARY: tuple[HostvaneBinaryDescription, ...] = (
     HostvaneBinaryDescription(
         key="hung_tasks",
@@ -63,6 +78,15 @@ HOST_BINARY: tuple[HostvaneBinaryDescription, ...] = (
         ),
         exists_fn=lambda d: get("services")(d) is not None,
         attrs_fn=lambda d: {"not_running": _not_running(d)},
+    ),
+    HostvaneBinaryDescription(
+        key="disk_health",
+        translation_key="disk_health",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda d: None if _smart_disks(d) is None else bool(_unhealthy(d)),
+        # Only once `hostvane smart` has found a disk to check.
+        exists_fn=lambda d: bool(_smart_disks(d)),
+        attrs_fn=lambda d: {"disks": _unhealthy(d)},
     ),
     HostvaneBinaryDescription(
         key="clock",
@@ -138,7 +162,7 @@ class HostvaneBinarySensor(HostvaneEntity, BinarySensorEntity):
     entity_description: HostvaneBinaryDescription
     # Lists that change with every hang or service flap; the state is what
     # history needs.
-    _unrecorded_attributes = frozenset({"tasks", "not_running"})
+    _unrecorded_attributes = frozenset({"tasks", "not_running", "disks"})
 
     def __init__(
         self,

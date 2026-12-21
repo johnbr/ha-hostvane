@@ -135,6 +135,27 @@ pub fn render(m: &Metrics) -> String {
         o.put("gpu_temperature_celsius", G, "GPU temperature.", &l, g.temperature);
         o.put("gpu_power_watts", G, "GPU power draw.", &l, g.power);
     }
+    if let Some(r) = &m.smart {
+        // Families must stay contiguous: one loop per family.
+        for d in &r.disks {
+            let ok = match d.status.as_str() {
+                "ok" => Some(1.0),
+                "warn" => Some(0.5),
+                "fail" => Some(0.0),
+                _ => None,
+            };
+            o.put("disk_smart_health", G, "SMART verdict: 1 ok, 0.5 warn, 0 fail.", &[("disk", d.name.as_str())], ok);
+        }
+        for d in &r.disks {
+            o.put(
+                "disk_smart_temperature_celsius",
+                G,
+                "Drive temperature from SMART.",
+                &[("disk", d.name.as_str())],
+                d.temperature,
+            );
+        }
+    }
     if let Some(c) = &m.clock {
         o.put("clock_synced", G, "1 if the kernel clock is synchronized.", &[], Some(if c.synced { 1.0 } else { 0.0 }));
         o.put("clock_max_error_seconds", G, "Kernel's maximum clock error.", &[], Some(c.max_error_ms / 1000.0));

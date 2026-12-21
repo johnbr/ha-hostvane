@@ -21,6 +21,7 @@ pub mod net;
 pub mod procs;
 pub mod psi;
 pub mod services;
+pub mod smart;
 pub mod system;
 pub mod vmstat;
 
@@ -70,6 +71,7 @@ pub struct SlowState {
     pub services: Option<services::Report>,
     pub clock: Option<system::Clock>,
     pub kernel: system::KernelCounters,
+    pub smart: Option<smart::SmartReport>,
     pub updated_mono: Option<f64>,
     pub duration_ms: f64,
 }
@@ -326,13 +328,22 @@ pub struct SlowCollector {
     mounts: Vec<fs::Mount>,
     sensors: Vec<hwmon::Sensor>,
     services: services::ServiceCollector,
+    smart: smart::Reader,
     scanned: Option<f64>,
 }
 
 impl SlowCollector {
     pub fn new(root: Root, cfg: Arc<Config>) -> Self {
         let services = services::ServiceCollector::new(root.clone(), cfg.services.clone());
-        SlowCollector { root, cfg, mounts: Vec::new(), sensors: Vec::new(), services, scanned: None }
+        SlowCollector {
+            root,
+            cfg,
+            mounts: Vec::new(),
+            sensors: Vec::new(),
+            services,
+            smart: smart::Reader::default(),
+            scanned: None,
+        }
     }
 
     fn rescan(&mut self) {
@@ -360,6 +371,7 @@ impl SlowCollector {
             services: self.services.collect(),
             clock: system::clock(),
             kernel: system::kernel_counters(&self.root),
+            smart: if self.cfg.smart.enabled { self.smart.read(&self.cfg.state_dir.join(smart::FILE)) } else { None },
             updated_mono: Some(monotonic()),
             duration_ms: round(t0.elapsed().as_secs_f64() * 1000.0, 2),
         }
@@ -483,6 +495,8 @@ pub struct Metrics {
     pub processes: Option<procs::Summary>,
     pub services: Option<services::Report>,
     pub gpus: Vec<gpu::Gpu>,
+    /// Disk health, when `hostvane smart` has run (it needs root).
+    pub smart: Option<smart::SmartReport>,
     pub clock: Option<system::Clock>,
     pub kernel: system::KernelCounters,
     pub uptime: Uptime,
@@ -580,12 +594,15 @@ impl Shared {
                 cgroups,
             )
         };
-        let (filesystems, temperatures, services, clock, kernel, slow_age, slow_duration_ms) = {
+        let (filesystems, temperatures, services, smart, clock, kernel, slow_age, slow_duration_ms) = {
             let st = lock(&self.slow);
             (
                 st.fs.clone(),
                 st.temps.clone(),
                 st.services.clone(),
+                st.smart
+                    .clone()
+                    .map(|r| smart::SmartReport { age: Some(round((wall() - r.updated).max(0.0), 0)), ..r }),
                 st.clock,
                 st.kernel,
                 st.updated_mono.map(|t| round(now - t, 1)),
@@ -621,6 +638,7 @@ impl Shared {
             processes,
             services,
             gpus,
+            smart,
             clock,
             kernel,
             uptime: Uptime { boot_time: self.identity.boot_time, seconds: round(boottime(), 0) },

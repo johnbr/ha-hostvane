@@ -35,6 +35,9 @@ usage:
                    [-c FILE]            woken (run by the sleep hook; always exits 0)
   hostvane id      [-c FILE]            print this host's id (as HA records it)
   hostvane port    [-c FILE]            print the port HA should use
+  hostvane smart   [-c FILE] [--loop]   as root: check each disk's SMART health with
+                                        smartctl for the agent to report; --loop
+                                        repeats every [smart] interval
   hostvane version
 
   -c, --config FILE   default /etc/hostvane/hostvane.toml
@@ -46,6 +49,7 @@ struct Args {
     explicit_config: bool,
     host: Option<String>,
     arg: Option<String>,
+    looping: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -55,6 +59,7 @@ fn parse_args() -> Result<Args, String> {
         explicit_config: false,
         host: None,
         arg: None,
+        looping: false,
     };
     let mut it = std::env::args().skip(1);
     let mut cmd_seen = false;
@@ -65,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
                 a.explicit_config = true;
             }
             "--host" => a.host = Some(it.next().ok_or("--host needs a value")?),
+            "--loop" => a.looping = true,
             "-h" | "--help" | "help" => a.cmd = "help".into(),
             "-V" | "--version" => a.cmd = "version".into(),
             c if !cmd_seen && !c.starts_with('-') => {
@@ -99,11 +105,12 @@ fn main() -> ExitCode {
             notify(&args);
             Ok(())
         }
-        "run" | "pair" | "check" | "id" | "port" => match Config::load(&args.config, args.explicit_config) {
+        "run" | "pair" | "check" | "id" | "port" | "smart" => match Config::load(&args.config, args.explicit_config) {
             Err(e) => Err(e),
             Ok(cfg) => match args.cmd.as_str() {
                 "run" => run(cfg),
                 "pair" => pair(&cfg, args.host.as_deref()),
+                "smart" => smart(&cfg, args.looping),
                 "id" => {
                     println!("{}", collect::system::host_id(&Root::new(&cfg.root), &cfg.state_dir));
                     Ok(())
@@ -123,6 +130,57 @@ fn main() -> ExitCode {
             log!("ERROR", "{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `hostvane smart`: smartctl needs root, the agent doesn't run as root, so
+/// this writes the readings to the state directory for the agent to serve.
+fn smart(cfg: &Config, looping: bool) -> Result<(), String> {
+    use collect::smart;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Err("hostvane smart needs root: smartctl reads the disks directly".into());
+    }
+    if !cfg.smart.enabled {
+        println!("SMART is off ([smart] enabled = false)");
+        return Ok(());
+    }
+    std::fs::create_dir_all(&cfg.state_dir).map_err(|e| format!("{}: {e}", cfg.state_dir.display()))?;
+    // One check at a time: a systemd timer and a hand-run check can overlap.
+    let lock_path = cfg.state_dir.join("smart.lock");
+    let lock = std::fs::File::create(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    loop {
+        // SAFETY: flock on a descriptor we own.
+        let locked = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if locked {
+            let report = smart::check(cfg);
+            let path = smart::write(cfg, &report)?;
+            // SAFETY: as above.
+            unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&lock), libc::LOCK_UN) };
+            if looping {
+                if let Some(e) = &report.error {
+                    log!("WARN", "{e}");
+                }
+            } else {
+                if let Some(e) = &report.error {
+                    println!("{e}");
+                }
+                for d in &report.disks {
+                    let model = d.model.as_deref().unwrap_or("?");
+                    let temp = d.temperature.map(|t| format!(", {t:.0} °C")).unwrap_or_default();
+                    let state = if d.standby { " (asleep; last reading)" } else { "" };
+                    let why = if d.reasons.is_empty() { String::new() } else { format!(": {}", d.reasons.join("; ")) };
+                    println!("{:<10} {:<7} {model}{temp}{state}{why}", d.name, d.status);
+                }
+                println!("Wrote {}", path.display());
+            }
+        } else if !looping {
+            return Err("another 'hostvane smart' is running".into());
+        }
+        if !looping {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64(cfg.smart.interval));
     }
 }
 

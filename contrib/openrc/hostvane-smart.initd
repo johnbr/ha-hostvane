@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# OpenRC reads command, supervisor, respawn_* etc. itself, not this script.
+# shellcheck disable=SC2034
+# hostvane-smart: checks each disk's SMART health as root, every [smart]
+# interval (30 minutes by default), for the hostvane agent to report.
+# smartctl needs root; the agent itself never runs as root.
+# Settings: /etc/conf.d/hostvane-smart (HOSTVANE_BINARY, HOSTVANE_CONFIG).
+
+name="hostvane-smart"
+description="Disk health (SMART) checks for the hostvane agent"
+
+: "${HOSTVANE_BINARY:=/usr/local/bin/hostvane}"
+: "${HOSTVANE_CONFIG:=/etc/hostvane/hostvane.toml}"
+
+command="${HOSTVANE_BINARY}"
+command_args="smart --loop -c ${HOSTVANE_CONFIG}"
+supervisor="supervise-daemon"
+supervise_daemon_args="--nicelevel 10"
+respawn_delay=60
+respawn_max=0
+output_logger="logger -t hostvane-smart -p daemon.info"
+error_logger="logger -t hostvane-smart -p daemon.warning"
+
+depend() {
+    after localmount hostvane
+    use logger
+}

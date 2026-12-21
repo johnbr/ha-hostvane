@@ -69,15 +69,20 @@ fi
 systemctl daemon-reload || true
 if [ "$first" = 1 ]; then
     if [ "$format" = deb ]; then
-        systemctl enable --now hostvane.service || true
+        systemctl enable --now hostvane.service hostvane-smart.timer || true
         echo "hostvane is running. In Home Assistant, add the hostvane integration and paste"
         echo "the pairing string that 'sudo hostvane pair' prints (it carries the API token)."
     else
-        echo "Start hostvane with 'sudo systemctl enable --now hostvane'. Then, in Home Assistant,"
+        echo "Start hostvane with 'sudo systemctl enable --now hostvane hostvane-smart.timer'. Then, in Home Assistant,"
         echo "add the hostvane integration and paste the pairing string that 'sudo hostvane pair'"
         echo "prints (it carries the API token)."
     fi
 else
     systemctl try-restart hostvane.service || true
+    # Upgrades from before the disk-health timer existed: turn it on where
+    # the agent itself is enabled.
+    if systemctl is-enabled --quiet hostvane.service 2>/dev/null; then
+        systemctl enable --now hostvane-smart.timer >/dev/null 2>&1 || true
+    fi
 fi
 exit 0

@@ -11,7 +11,7 @@ CRATES="
 
 RUST_MIN_VER="1.88.0"
 
-inherit cargo systemd
+inherit cargo optfeature systemd
 
 DESCRIPTION="Tiny Linux host metrics agent for Home Assistant"
 HOMEPAGE="https://github.com/johnbr/ha-hostvane"
@@ -36,6 +36,8 @@ src_prepare() {
 	# The contrib files point at install.sh's /usr/local/bin.
 	sed -i 's:/usr/local/bin/hostvane:/usr/bin/hostvane:g' \
 		../contrib/openrc/hostvane.initd \
+		../contrib/openrc/hostvane-smart.initd \
+		../contrib/systemd/hostvane-smart.service \
 		../contrib/openrc/hostvane.confd \
 		../contrib/systemd/hostvane.service \
 		../contrib/sleep/hostvane || die
@@ -54,6 +56,10 @@ src_install() {
 	newinitd "${c}"/openrc/hostvane.initd hostvane
 	newconfd "${c}"/openrc/hostvane.confd hostvane
 	systemd_dounit "${c}"/systemd/hostvane.service
+	# Disk health: smartctl needs root, so `hostvane smart` runs from its
+	# own service (OpenRC) or a timer (systemd), never from the agent.
+	newinitd "${c}"/openrc/hostvane-smart.initd hostvane-smart
+	systemd_dounit "${c}"/systemd/hostvane-smart.{service,timer}
 
 	# Sleep hooks, so a suspend shows as "asleep" in Home Assistant.
 	exeinto "$(systemd_get_sleepdir)"
@@ -74,10 +80,14 @@ pkg_postinst() {
 		elog "Start the agent:"
 		elog "  OpenRC:  rc-update add hostvane default && rc-service hostvane start"
 		elog "  systemd: systemctl enable --now hostvane"
+		elog "and, for disk health (SMART), its root helper:"
+		elog "  OpenRC:  rc-update add hostvane-smart default && rc-service hostvane-smart start"
+		elog "  systemd: systemctl enable --now hostvane-smart.timer"
 		elog "Then run 'emerge --config ${CATEGORY}/${PN}': it announces the agent over"
 		elog "mDNS when avahi is installed, and prints the pairing string to paste into"
 		elog "the hostvane integration in Home Assistant."
 	fi
+	optfeature "disk health (SMART)" sys-apps/smartmontools
 	if [[ ! -e /proc/pressure/cpu ]]; then
 		elog "This kernel reports no pressure stall information (PSI). Gentoo kernels"
 		elog "build it switched off (CONFIG_PSI_DEFAULT_DISABLED=y): add psi=1 to the"

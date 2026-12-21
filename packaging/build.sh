@@ -60,8 +60,9 @@ STAGE=$WORK/stage
 mkdir -p "$STAGE"
 install -m 0755 "$BIN" "$STAGE/hostvane"
 sed 's:/usr/local/bin/hostvane:/usr/bin/hostvane:g' "$REPO/contrib/systemd/hostvane.service" >"$STAGE/hostvane.service"
+sed 's:/usr/local/bin/hostvane:/usr/bin/hostvane:g' "$REPO/contrib/systemd/hostvane-smart.service" >"$STAGE/hostvane-smart.service"
 sed 's:/usr/local/bin/hostvane:/usr/bin/hostvane:g' "$REPO/contrib/sleep/hostvane" >"$STAGE/sleep-hook"
-if grep -q /usr/local/bin "$STAGE/hostvane.service" "$STAGE/sleep-hook"; then
+if grep -q /usr/local/bin "$STAGE/hostvane.service" "$STAGE/hostvane-smart.service" "$STAGE/sleep-hook"; then
     echo "$0: /usr/local/bin left in a packaged file" >&2
     exit 1
 fi

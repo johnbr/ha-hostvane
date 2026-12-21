@@ -59,14 +59,17 @@ uninstall() {
     purge=$1
     case $(init_system) in
     systemd)
-        systemctl disable --now hostvane 2>/dev/null || true
-        rm -f /etc/systemd/system/hostvane.service
+        systemctl disable --now hostvane hostvane-smart.timer 2>/dev/null || true
+        rm -f /etc/systemd/system/hostvane.service /etc/systemd/system/hostvane-smart.service \
+            /etc/systemd/system/hostvane-smart.timer
         systemctl daemon-reload
         ;;
     openrc)
-        rc-service hostvane stop 2>/dev/null || true
-        rc-update del hostvane default 2>/dev/null || true
-        rm -f /etc/init.d/hostvane
+        for s in hostvane-smart hostvane; do
+            rc-service "$s" stop 2>/dev/null || true
+            rc-update del "$s" default 2>/dev/null || true
+            rm -f "/etc/init.d/$s"
+        done
         ;;
     esac
     rm -f "$BIN_DIR/hostvane"
@@ -116,15 +119,23 @@ install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$STATE_DIR"
 case $(init_system) in
 systemd)
     install -m 0644 "$(contrib systemd/hostvane.service)" /etc/systemd/system/hostvane.service
+    # Disk health: smartctl needs root, so a timer runs it, not the agent.
+    install -m 0644 "$(contrib systemd/hostvane-smart.service)" /etc/systemd/system/hostvane-smart.service
+    install -m 0644 "$(contrib systemd/hostvane-smart.timer)" /etc/systemd/system/hostvane-smart.timer
     systemctl daemon-reload
     systemctl enable hostvane >/dev/null
     systemctl restart hostvane
+    systemctl enable --now hostvane-smart.timer >/dev/null
     ;;
 openrc)
     install -m 0755 "$(contrib openrc/hostvane.initd)" /etc/init.d/hostvane
     [ -f /etc/conf.d/hostvane ] || install -m 0644 "$(contrib openrc/hostvane.confd)" /etc/conf.d/hostvane
     rc-update add hostvane default >/dev/null
     rc-service hostvane restart
+    # Disk health: smartctl needs root, so its own small service runs it.
+    install -m 0755 "$(contrib openrc/hostvane-smart.initd)" /etc/init.d/hostvane-smart
+    rc-update add hostvane-smart default >/dev/null
+    rc-service hostvane-smart restart
     ;;
 none)
     echo "No systemd or OpenRC found: start '$BIN_DIR/hostvane run' as the $USER_NAME user yourself."
@@ -175,6 +186,10 @@ if [ -n "${gpu_restart:-}" ]; then
     systemd) systemctl restart hostvane ;;
     openrc) rc-service hostvane restart ;;
     esac
+fi
+
+if ! command -v smartctl >/dev/null 2>&1; then
+    echo "Disk health (SMART) needs smartctl: install smartmontools to get it."
 fi
 
 i=0

@@ -1,1 +1,4 @@
 pytest-homeassistant-custom-component==0.13.375
+# The test harness patches habluetooth.util.recover_adapter, which habluetooth
+# 10 removed. pip ignores HA's own pin (7.1.2 in 2026.10), so hold it at 7.x.
+habluetooth==7.3.0

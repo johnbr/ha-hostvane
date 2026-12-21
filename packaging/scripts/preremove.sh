@@ -11,7 +11,7 @@ remove | 0) ;;
 esac
 
 if [ -d /run/systemd/system ]; then
-    systemctl disable --now hostvane.service >/dev/null 2>&1 || true
+    systemctl disable --now hostvane-smart.timer hostvane.service >/dev/null 2>&1 || true
 fi
 rm -f /etc/avahi/services/hostvane.service
 exit 0

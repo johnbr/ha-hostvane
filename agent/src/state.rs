@@ -118,7 +118,12 @@ pub fn tls(cfg: &Config, hostname: &str, create: bool) -> Result<Tls, String> {
     };
     let (certs, key) = load_pem(&cert, &key)?;
     let fingerprint = fingerprint(&certs[0]);
-    let mut sc = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    // aws-lc-rs, with X25519MLKEM768 preferred (the crate's
+    // prefer-post-quantum feature); TLS 1.3 only.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut sc = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| format!("TLS: {e}"))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| format!("TLS: {e}"))?;

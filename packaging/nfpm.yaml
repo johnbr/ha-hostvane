@@ -16,7 +16,12 @@ description: |-
   Tiny Linux host metrics agent for Home Assistant.
   Serves CPU, memory, disk, network, temperature, pressure, process, GPU,
   service and cgroup readings over TLS to the hostvane Home Assistant
-  integration, and tells it when the host suspends or reboots.
+  integration, and tells it when the host suspends or reboots. With
+  smartmontools installed it also reports each disk's SMART health.
+
+# smartctl, for disk health; the agent works without it.
+recommends:
+  - smartmontools
 
 contents:
   - src: ${STAGE}/hostvane
@@ -25,6 +30,15 @@ contents:
       mode: 0755
   - src: ${STAGE}/hostvane.service
     dst: /usr/lib/systemd/system/hostvane.service
+    file_info:
+      mode: 0644
+  # Disk health: smartctl needs root, so a timer runs `hostvane smart`.
+  - src: ${STAGE}/hostvane-smart.service
+    dst: /usr/lib/systemd/system/hostvane-smart.service
+    file_info:
+      mode: 0644
+  - src: contrib/systemd/hostvane-smart.timer
+    dst: /usr/lib/systemd/system/hostvane-smart.timer
     file_info:
       mode: 0644
   - src: ${STAGE}/sleep-hook

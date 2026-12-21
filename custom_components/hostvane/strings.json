@@ -280,6 +280,41 @@
             "name": "Processes"
           }
         }
+      },
+      "disk_health": {
+        "name": "Disk {name} health",
+        "state": {
+          "ok": "OK",
+          "warn": "Warning",
+          "fail": "Failing",
+          "unknown": "Unknown"
+        },
+        "state_attributes": {
+          "model": {
+            "name": "Model"
+          },
+          "kind": {
+            "name": "Kind"
+          },
+          "reasons": {
+            "name": "Reasons"
+          },
+          "power_on_hours": {
+            "name": "Power-on hours"
+          },
+          "wear_percent": {
+            "name": "Wear"
+          },
+          "last_self_test": {
+            "name": "Last self-test"
+          },
+          "asleep": {
+            "name": "Asleep"
+          }
+        }
+      },
+      "disk_temperature": {
+        "name": "Disk {name} temperature"
       }
     },
     "binary_sensor": {
@@ -307,6 +342,14 @@
         "state_attributes": {
           "service_state": {
             "name": "Service state"
+          }
+        }
+      },
+      "disk_health": {
+        "name": "Disk health",
+        "state_attributes": {
+          "disks": {
+            "name": "Disks"
           }
         }
       }
