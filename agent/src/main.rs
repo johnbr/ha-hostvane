@@ -252,6 +252,9 @@ fn run(cfg: Config) -> Result<(), String> {
     if cfg.gpu.enabled {
         spawn("gpu", collect::gpu_loop)?;
     }
+    if cfg.ups.enabled {
+        spawn("ups", collect::ups_loop)?;
+    }
     spawn("fast", |sh, r, c, stop| {
         // The first sample was taken above; start one interval later.
         std::thread::sleep(std::time::Duration::from_secs_f64(c.sample_interval));

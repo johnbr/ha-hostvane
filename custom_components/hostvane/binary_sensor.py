@@ -98,6 +98,23 @@ HOST_BINARY: tuple[HostvaneBinaryDescription, ...] = (
 )
 
 
+def _ups_description(uid: str) -> HostvaneBinaryDescription:
+    def ups(d: Data) -> dict[str, Any] | None:
+        for x in get("ups")(d) or []:
+            if isinstance(x, dict) and x.get("id") == uid:
+                return x
+        return None
+
+    return HostvaneBinaryDescription(
+        key=f"ups_{uid}_problem",
+        translation_key="ups_problem",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        value_fn=lambda d: None if (x := ups(d)) is None else bool(x.get("problems")),
+        exists_fn=lambda _d: True,
+        attrs_fn=lambda d: {"problems": (ups(d) or {}).get("problems") or []},
+    )
+
+
 def _service_description(name: str) -> HostvaneBinaryDescription:
     def state(d: Data) -> str | None:
         for s in get("services", "services")(d) or []:
@@ -133,6 +150,12 @@ def _new_entities(
     for s in get("services", "services")(data) or []:
         if isinstance(s, dict) and s.get("name"):
             add(_service_description(s["name"]), {"name": s["name"]})
+    for x in get("ups")(data) or []:
+        if isinstance(x, dict) and x.get("id"):
+            add(
+                _ups_description(x["id"]),
+                {"name": str(x.get("model") or x.get("name") or "UPS")},
+            )
     return out
 
 

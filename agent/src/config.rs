@@ -39,6 +39,7 @@ pub struct Config {
     pub cgroups: CgroupConfig,
     pub services: ServiceConfig,
     pub gpu: GpuConfig,
+    pub ups: UpsConfig,
     /// Serve `GET /metrics` in the Prometheus text format (bearer token
     /// required, like every other route).
     pub prometheus: bool,
@@ -67,6 +68,7 @@ impl Default for Config {
             cgroups: CgroupConfig::default(),
             services: ServiceConfig::default(),
             gpu: GpuConfig::default(),
+            ups: UpsConfig::default(),
             prometheus: false,
             control_socket: PathBuf::from("/run/hostvane/control.sock"),
         }
@@ -266,6 +268,34 @@ impl Default for GpuConfig {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpsConfig {
+    pub enabled: bool,
+    /// NUT servers (`upsd`) as `host:port`. The default is the local one;
+    /// if nothing listens there, the host simply has no UPS.
+    pub servers: Vec<String>,
+    /// NUT UPS names never reported.
+    pub exclude: Vec<String>,
+    /// Seconds between readings. A status change (on battery, back on
+    /// mains) is also pushed to Home Assistant at once.
+    pub interval: f64,
+    /// Seconds to wait for each server.
+    pub timeout: f64,
+}
+
+impl Default for UpsConfig {
+    fn default() -> Self {
+        UpsConfig {
+            enabled: true,
+            servers: vec![crate::collect::ups::DEFAULT_SERVER.to_string()],
+            exclude: Vec::new(),
+            interval: 10.0,
+            timeout: 3.0,
+        }
+    }
+}
+
 impl Config {
     /// Load `path`. A missing file at the default path means defaults; a
     /// missing file the operator named explicitly is an error.
@@ -298,6 +328,15 @@ impl Config {
         }
         if !(10.0..=3600.0).contains(&self.gpu.interval) {
             return Err("gpu.interval must be between 10 and 3600 seconds".into());
+        }
+        if !(2.0..=600.0).contains(&self.ups.interval) {
+            return Err("ups.interval must be between 2 and 600 seconds".into());
+        }
+        if !(0.5..=30.0).contains(&self.ups.timeout) {
+            return Err("ups.timeout must be between 0.5 and 30 seconds".into());
+        }
+        if self.ups.servers.iter().any(|s| !s.contains(':')) {
+            return Err("ups.servers: each entry is host:port".into());
         }
         if !(300.0..=86400.0).contains(&self.smart.interval) {
             return Err("smart.interval must be between 300 and 86400 seconds".into());

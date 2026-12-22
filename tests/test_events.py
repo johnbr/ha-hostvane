@@ -258,3 +258,18 @@ async def test_unannounced_silence_is_offline(
     agent.metrics.side_effect = HostvaneConnectionError("timeout")
     await tick(hass, freezer, DEFAULT_SCAN_INTERVAL + 1)
     assert status(hass) == "offline"
+
+
+async def test_ups_event_polls_at_once(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+) -> None:
+    """A UPS going onto battery is news: read it now, not at the next poll."""
+    coordinator = await setup(hass, entry)
+    calls = agent.metrics.call_count
+    await send(
+        hass, coordinator, {"event": "ups", "reason": "rack: online → on_battery"}
+    )
+    assert agent.metrics.call_count > calls
+    assert status(hass) == "online"

@@ -16,6 +16,8 @@ from homeassistant.const import (
     PERCENTAGE,
     EntityCategory,
     UnitOfDataRate,
+    UnitOfElectricPotential,
+    UnitOfFrequency,
     UnitOfInformation,
     UnitOfPower,
     UnitOfTemperature,
@@ -620,6 +622,98 @@ def _gpu_sensors(gid: str) -> list[HostvaneSensorDescription]:
     ]
 
 
+UPS_STATES = ["online", "on_battery", "low_battery", "offline", "unknown"]
+
+
+def _ups_sensors(uid: str) -> list[HostvaneSensorDescription]:
+    u = _finder("ups", "id", uid)
+
+    def attrs(d: Data) -> dict[str, Any] | None:
+        if u("name")(d) is None:
+            return None
+        return {
+            "model": u("model")(d),
+            "flags": u("flags")(d) or [],
+            "problems": u("problems")(d) or [],
+            "test_result": u("test_result")(d),
+        }
+
+    def volts(key: str, field: str, *, enabled: bool) -> HostvaneSensorDescription:
+        return HostvaneSensorDescription(
+            key=f"ups_{uid}_{key}",
+            translation_key=f"ups_{key}",
+            value_fn=u(field),
+            native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+            device_class=SensorDeviceClass.VOLTAGE,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=1,
+            entity_registry_enabled_default=enabled,
+        )
+
+    return [
+        HostvaneSensorDescription(
+            key=f"ups_{uid}_status",
+            translation_key="ups_status",
+            value_fn=u("status"),
+            device_class=SensorDeviceClass.ENUM,
+            options=UPS_STATES,
+            attrs_fn=attrs,
+        ),
+        HostvaneSensorDescription(
+            key=f"ups_{uid}_battery_charge",
+            translation_key="ups_battery_charge",
+            value_fn=u("charge"),
+            native_unit_of_measurement=PERCENTAGE,
+            device_class=SensorDeviceClass.BATTERY,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=0,
+        ),
+        HostvaneSensorDescription(
+            key=f"ups_{uid}_runtime",
+            translation_key="ups_runtime",
+            value_fn=u("runtime"),
+            native_unit_of_measurement=UnitOfTime.SECONDS,
+            suggested_unit_of_measurement=UnitOfTime.MINUTES,
+            device_class=SensorDeviceClass.DURATION,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=0,
+        ),
+        _pct(
+            f"ups_{uid}_load",
+            translation_key="ups_load",
+            value_fn=u("load"),
+            suggested_display_precision=0,
+        ),
+        HostvaneSensorDescription(
+            key=f"ups_{uid}_power",
+            translation_key="ups_power",
+            value_fn=u("power"),
+            native_unit_of_measurement=UnitOfPower.WATT,
+            device_class=SensorDeviceClass.POWER,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=0,
+        ),
+        volts("input_voltage", "input_voltage", enabled=True),
+        volts("output_voltage", "output_voltage", enabled=False),
+        volts("battery_voltage", "battery_voltage", enabled=False),
+        HostvaneSensorDescription(
+            key=f"ups_{uid}_input_frequency",
+            translation_key="ups_input_frequency",
+            value_fn=u("input_frequency"),
+            native_unit_of_measurement=UnitOfFrequency.HERTZ,
+            device_class=SensorDeviceClass.FREQUENCY,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=1,
+            entity_registry_enabled_default=False,
+        ),
+    ]
+
+
+def ups_label(ups: Data) -> str:
+    """The UPS's model if NUT knows it, else its NUT name."""
+    return str(ups.get("model") or ups.get("name") or "UPS")
+
+
 def gpu_label(gpu: Data) -> str:
     """`NVIDIA GeForce RTX 3050` → `RTX 3050`: short enough for entity names."""
     name = str(gpu.get("name") or gpu.get("id") or "GPU")
@@ -676,6 +770,20 @@ def _item_entities(
         if isinstance(g, dict) and g.get("id"):
             for desc in _gpu_sensors(g["id"]):
                 add(desc, {"name": gpu_label(g)})
+    for x in data.get("ups") or []:
+        if isinstance(x, dict) and x.get("id"):
+            for desc in _ups_sensors(x["id"]):
+                # A missing optional reading (a UPS without input voltage)
+                # creates no entity.
+                if (
+                    desc.translation_key
+                    in (
+                        "ups_status",
+                        "ups_battery_charge",
+                    )
+                    or desc.value_fn(data) is not None
+                ):
+                    add(desc, {"name": ups_label(x)})
     return out
 
 

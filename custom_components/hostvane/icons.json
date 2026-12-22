@@ -169,6 +169,21 @@
           "warn": "mdi:harddisk-plus",
           "fail": "mdi:harddisk-remove"
         }
+      },
+      "ups_status": {
+        "default": "mdi:power-plug",
+        "state": {
+          "on_battery": "mdi:battery-arrow-down",
+          "low_battery": "mdi:battery-alert",
+          "offline": "mdi:power-plug-off",
+          "unknown": "mdi:help-circle-outline"
+        }
+      },
+      "ups_runtime": {
+        "default": "mdi:timer-sand"
+      },
+      "ups_load": {
+        "default": "mdi:gauge"
       }
     },
     "binary_sensor": {
@@ -191,6 +206,12 @@
         "default": "mdi:harddisk",
         "state": {
           "on": "mdi:harddisk-remove"
+        }
+      },
+      "ups_problem": {
+        "default": "mdi:power-plug-off",
+        "state": {
+          "off": "mdi:power-plug"
         }
       }
     }
