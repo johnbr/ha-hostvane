@@ -317,3 +317,74 @@ async def test_no_disk_health_without_the_helper(
     await _setup(hass, entry, agent, {"metrics": _metrics()})
     assert hass.states.get("binary_sensor.norm_disk_health") is None
     assert hass.states.get("sensor.norm_disk_sda_health") is None
+
+
+UPS: dict[str, Any] = {
+    "id": "rack",
+    "name": "rack",
+    "server": "127.0.0.1:3493",
+    "description": None,
+    "manufacturer": "Example",
+    "model": "Example 1500",
+    "status": "online",
+    "flags": ["OL"],
+    "charging": False,
+    "replace_battery": False,
+    "overload": False,
+    "bypass": False,
+    "charge": 100.0,
+    "runtime": 1800.0,
+    "load": 25.0,
+    "power": 250.0,
+    "power_nominal": 1000.0,
+    "input_voltage": 121.0,
+    "output_voltage": 121.0,
+    "battery_voltage": 27.0,
+    "input_frequency": None,
+    "temperature": None,
+    "test_result": "Done and passed",
+    "alarm": None,
+    "problems": [],
+}
+
+
+async def test_ups(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    state = {"metrics": _metrics(ups=[copy.deepcopy(UPS)])}
+    await _setup(hass, entry, agent, state)
+    s = hass.states.get
+    status = s("sensor.norm_example_1500_status")
+    assert status.state == "online"
+    assert status.attributes["test_result"] == "Done and passed"
+    assert float(s("sensor.norm_example_1500_battery_charge").state) == 100
+    assert float(s("sensor.norm_example_1500_runtime").state) == 30
+    assert float(s("sensor.norm_example_1500_power").state) == 250
+    assert float(s("sensor.norm_example_1500_input_voltage").state) == 121
+    # Off by default, and absent readings make no entity at all.
+    assert s("sensor.norm_example_1500_battery_voltage") is None
+    assert s("sensor.norm_example_1500_input_frequency") is None
+    assert s("binary_sensor.norm_example_1500_problem").state == "off"
+
+    ups = copy.deepcopy(UPS) | {
+        "status": "on_battery",
+        "flags": ["OB", "DISCHRG"],
+        "problems": ["on battery"],
+        "charge": 87.0,
+    }
+    state["metrics"] = _metrics(ups=[ups])
+    await _tick(hass, freezer)
+    assert s("sensor.norm_example_1500_status").state == "on_battery"
+    problem = s("binary_sensor.norm_example_1500_problem")
+    assert problem.state == "on"
+    assert problem.attributes["problems"] == ["on battery"]
+
+
+async def test_no_ups_entities_without_nut(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry, agent, {"metrics": _metrics()})
+    assert not [e for e in hass.states.async_entity_ids() if "_problem" in e]

@@ -31,6 +31,7 @@ The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It r
 - CPU, memory and memory pressure of chosen cgroups: Docker, Kubernetes, or a single service.
 - Whether each service that starts at boot is running, from OpenRC's or systemd's own files. Under OpenRC, a supervised daemon that died is reported as `crashed`.
 - NVIDIA and AMD GPUs: utilization, memory, temperature and power.
+- UPSes served by NUT, see [below](#ups-nut): on mains or on battery, charge, runtime, load, power and voltages, with a push the moment the power fails.
 - Clock synchronization as the kernel sees it (`adjtimex`). Also, as diagnostics: open files, the conntrack table and EDAC memory errors.
 - Optionally, all of it in the Prometheus text format at `/metrics`.
 
@@ -58,6 +59,12 @@ In Home Assistant each disk gets a health sensor, and the host a **Disk health**
 ### GPUs
 
 AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once a minute by default. Loading NVML into the agent would cost about 22 MB of memory that is never given back, and each `nvidia-smi` run takes about 15 ms of CPU. The agent's user needs the group that owns `/dev/nvidiactl`, usually `video`; `install.sh` adds it. If `nvidia-smi` hangs in a wedged driver, the agent keeps the stuck process and starts no others until it exits.
+
+### UPS (NUT)
+
+The agent reads every UPS that [NUT](https://networkupstools.org/) serves, by talking to `upsd` on `127.0.0.1:3493`. It uses NUT's own `LIST UPS` and `LIST VAR` commands, which need no login, so there's no password to configure and nothing it does can change a UPS. If nothing listens there, the host simply has no UPS. To read a UPS another machine serves, add that machine to `[ups] servers`.
+
+The agent checks every 10 seconds. When a UPS changes state, for example going onto battery or coming back to mains, it tells Home Assistant at once instead of waiting for the next poll. Each UPS gets a status sensor (on mains, on battery, battery low, not reporting), battery charge, runtime, load, power and input voltage, plus a problem sensor that's on while it is on battery or reports a fault: replace battery, overload, bypass, an alarm or a failed self-test. Output and battery voltage and input frequency are there too, off by default.
 
 ## Install the agent
 
@@ -176,17 +183,19 @@ device_id: 0123456789abcdef0123456789abcdef
 ```
 
 By default it shows CPU and memory tiles with charts of the last six hours,
-then network, filesystems, disks and processes as folds: each is one line with
-a summary (the total traffic, the fullest filesystem, the disks' health and
-total read and write rate, the top process) that opens to the detail on a tap.
+then network, filesystems, disks, UPS and processes as folds: each is one line
+with a summary (the total traffic, the fullest filesystem, the disks' health and
+total read and write rate, whether the UPS is on mains or battery with its
+charge, runtime and load, the top process) that opens to the detail on a tap.
+The UPS fold appears only on a host with a UPS.
 Network starts open. The disks fold opens to each disk's SMART health, model,
 temperature, age, wear, last self-test and activity, with any other block
 devices (md, dm) below; idle ones fold away. The processes fold opens to the
 top ten, sortable by CPU or memory. **Show more** adds folds for pressure,
 temperatures, GPUs, cgroups, services and system details, summarised the same
 way. Each browser remembers which folds it left open, per host. Problems (hung
-tasks, failed services, a failing disk, an unsynchronised clock) always show at
-the top.
+tasks, failed services, a failing disk, a UPS on battery or needing a new
+battery, an unsynchronised clock) always show at the top.
 
 | Show more, every fold closed | The process list, sortable by CPU or memory |
 |---|---|
@@ -203,7 +212,7 @@ process names changed.
 | `name` | the entry's title | |
 | `hours_to_show` | `6` | Chart history, 1-168 hours. |
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
-| `sections` | `[cpu, memory, network, storage, disks, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
+| `sections` | `[cpu, memory, network, storage, disks, ups, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
 | `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
@@ -227,6 +236,7 @@ Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) list
 - `[cgroups] paths`: which cgroups to report, for example `openrc.postgresql-18` or `system.slice/nginx.service`.
 - `[services] watch`: which services to watch, if not the ones that start at boot.
 - `[smart]`: turn disk health off, change the OpenRC helper's interval, or leave disks out.
+- `[ups] servers`: NUT servers to read, as `host:port` (default the local one); `exclude` leaves a UPS out.
 - `[processes] names = "full"` to report full command lines. This is off by default, because command lines can carry passwords.
 - `prometheus = true` to serve `/metrics`.
 

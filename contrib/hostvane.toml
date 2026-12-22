@@ -105,3 +105,16 @@
 # user needs the group of /dev/nvidiactl (install.sh adds it).
 #interval = 60
 #nvidia_smi = "/usr/bin/nvidia-smi"
+
+[ups]
+# UPSes served by NUT. The agent asks upsd (LIST UPS, LIST VAR; no login
+# needed) and changes nothing. If nothing listens on the default address,
+# the host simply has no UPS.
+#enabled = true
+#servers = ["127.0.0.1:3493"]
+# NUT UPS names to leave out.
+#exclude = []
+# Seconds between readings (2-600). A change of state (on battery, back on
+# mains) is also pushed to Home Assistant at once.
+#interval = 10
+#timeout = 3

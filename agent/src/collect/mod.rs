@@ -23,6 +23,7 @@ pub mod psi;
 pub mod services;
 pub mod smart;
 pub mod system;
+pub mod ups;
 pub mod vmstat;
 
 use std::collections::VecDeque;
@@ -77,6 +78,13 @@ pub struct SlowState {
 }
 
 #[derive(Debug, Default)]
+pub struct UpsState {
+    pub upses: Vec<ups::Ups>,
+    pub error: Option<String>,
+    pub updated_mono: Option<f64>,
+}
+
+#[derive(Debug, Default)]
 pub struct GpuState {
     pub gpus: Vec<gpu::Gpu>,
     pub error: Option<String>,
@@ -114,6 +122,7 @@ pub struct Shared {
     slow: Mutex<SlowState>,
     procs: Mutex<procs::Snapshot>,
     gpu: Mutex<GpuState>,
+    ups: Mutex<UpsState>,
 }
 
 /// A poisoned lock only means a collector panicked mid-update; the data is
@@ -140,6 +149,7 @@ impl Shared {
             slow: Mutex::default(),
             procs: Mutex::default(),
             gpu: Mutex::default(),
+            ups: Mutex::default(),
         }
     }
 
@@ -153,6 +163,10 @@ impl Shared {
 
     pub fn set_gpu(&self, s: GpuState) {
         *lock(&self.gpu) = s;
+    }
+
+    pub fn set_ups(&self, s: UpsState) {
+        *lock(&self.ups) = s;
     }
 
     fn ring_capacity(&self) -> usize {
@@ -418,6 +432,22 @@ pub fn gpu_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'stati
     }
 }
 
+/// UPSes on their own thread: a server that stops answering costs its
+/// timeout here, nowhere else. A status change is pushed as a `ups` event.
+pub fn ups_loop(shared: Arc<Shared>, _root: Root, cfg: Arc<Config>, stop: &'static AtomicBool) {
+    let mut c = ups::UpsCollector::new(cfg.ups.servers.clone(), cfg.ups.exclude.clone(), cfg.ups.timeout);
+    let period = Duration::from_secs_f64(cfg.ups.interval);
+    while !stop.load(Ordering::Relaxed) {
+        let r = c.collect();
+        for change in c.changes(&r.upses) {
+            log!("INFO", "UPS {change}");
+            shared.events.push("ups", Some(change));
+        }
+        shared.set_ups(UpsState { upses: r.upses, error: r.error, updated_mono: Some(monotonic()) });
+        std::thread::sleep(period);
+    }
+}
+
 // ---------------------------------------------------------------- responses
 
 #[derive(Debug, Serialize)]
@@ -458,6 +488,9 @@ pub struct Collectors {
     pub gpu_age: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_error: Option<String>,
+    pub ups_age: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ups_error: Option<String>,
 }
 
 /// This run of the agent: `instance` changes on every start, so a client can
@@ -495,6 +528,7 @@ pub struct Metrics {
     pub processes: Option<procs::Summary>,
     pub services: Option<services::Report>,
     pub gpus: Vec<gpu::Gpu>,
+    pub ups: Vec<ups::Ups>,
     /// Disk health, when `hostvane smart` has run (it needs root).
     pub smart: Option<smart::SmartReport>,
     pub clock: Option<system::Clock>,
@@ -617,6 +651,10 @@ impl Shared {
             let g = lock(&self.gpu);
             (g.gpus.clone(), g.updated_mono.map(|t| round(now - t, 1)), g.error.clone())
         };
+        let (upses, ups_age, ups_error) = {
+            let u = lock(&self.ups);
+            (u.upses.clone(), u.updated_mono.map(|t| round(now - t, 1)), u.error.clone())
+        };
         Metrics {
             api: API_VERSION,
             host_id: self.identity.host_id.clone(),
@@ -638,6 +676,7 @@ impl Shared {
             processes,
             services,
             gpus,
+            ups: upses,
             smart,
             clock,
             kernel,
@@ -651,6 +690,8 @@ impl Shared {
                 process_duration_ms,
                 gpu_age,
                 gpu_error,
+                ups_age,
+                ups_error,
             },
             history: None,
         }
@@ -755,6 +796,14 @@ impl Shared {
         if !gpus.is_empty() {
             capabilities.push("gpu");
         }
+        let ups: Vec<UpsItem> = lock(&self.ups)
+            .upses
+            .iter()
+            .map(|u| UpsItem { id: u.id.clone(), name: u.name.clone(), model: u.model.clone() })
+            .collect();
+        if !ups.is_empty() {
+            capabilities.push("ups");
+        }
         if self.prometheus {
             capabilities.push("prometheus");
         }
@@ -767,7 +816,7 @@ impl Shared {
             cpus: self.ncpu as u32,
             pressure_status: self.psi_status,
             capabilities,
-            inventory: Inventory { filesystems, network, temperatures, disks, cgroups, gpus, services },
+            inventory: Inventory { filesystems, network, temperatures, disks, cgroups, gpus, services, ups },
         }
     }
 }
@@ -810,6 +859,14 @@ pub struct Inventory {
     pub cgroups: Vec<CgroupItem>,
     pub gpus: Vec<GpuItem>,
     pub services: Vec<String>,
+    pub ups: Vec<UpsItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UpsItem {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

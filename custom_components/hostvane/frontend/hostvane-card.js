@@ -12,13 +12,14 @@
 
 const CARD_VERSION = "0.4.0";
 
-const BASIC = ["cpu", "memory", "network", "storage", "disks", "processes"];
+const BASIC = ["cpu", "memory", "network", "storage", "disks", "ups", "processes"];
 const SECTIONS = {
   cpu: "CPU",
   memory: "Memory",
   network: "Network",
   storage: "Filesystems",
   disks: "Disks",
+  ups: "UPS",
   processes: "Top processes",
   pressure: "Pressure",
   temperatures: "Temperatures",
@@ -105,6 +106,29 @@ const HEALTH = {
   unknown: { label: "Unknown", color: "var(--disabled-text-color, #9e9e9e)" },
 };
 const HEALTH_ORDER = { fail: 0, warn: 1, unknown: 2, ok: 3 };
+
+const UPS_STATE = {
+  online: { label: "On mains", color: "var(--success-color, #43a047)" },
+  on_battery: { label: "On battery", color: "var(--warning-color, #ffa000)" },
+  low_battery: { label: "Battery low", color: "var(--error-color, #db4437)" },
+  offline: { label: "Not reporting", color: "var(--error-color, #db4437)" },
+  unknown: { label: "Unknown", color: "var(--disabled-text-color, #9e9e9e)" },
+};
+
+/** Battery charge: red under 25 %, amber under 50 %, green otherwise. */
+function chargeColor(v) {
+  v = num(v);
+  if (v === null) return "var(--disabled-text-color, #9e9e9e)";
+  if (v < 25) return "var(--error-color, #db4437)";
+  if (v < 50) return "var(--warning-color, #ffa000)";
+  return "var(--success-color, #43a047)";
+}
+
+/** A bar in a fixed colour, for readings where high is good. */
+function plainBar(value, color) {
+  const v = Math.max(0, Math.min(100, num(value) ?? 0));
+  return `<div class="bar"><div style="width:${v}%;background:${color}"></div></div>`;
+}
 
 function rate(v, unit) {
   v = num(v);
@@ -767,6 +791,7 @@ class HostvaneCard extends HTMLElement {
       ["network", () => this._network(m)],
       ["storage", () => this._storage(m)],
       ["disks", () => this._disks(m)],
+      ["ups", () => this._ups(m)],
       ["processes", () => this._processes(m)],
       ["gpu", () => this._gpu(m)],
       ["pressure", () => this._pressure(m)],
@@ -838,6 +863,12 @@ class HostvaneCard extends HTMLElement {
     }
     for (const x of (m.smart?.disks || []).filter((d) => d.status === "fail")) {
       out.push(["mdi:harddisk-remove", `Disk ${x.name} failing: ${(x.reasons || []).join(", ")}`, `smart_${x.name}_health`]);
+    }
+    for (const u of (m.ups || []).filter((x) => (x.problems || []).length)) {
+      const icon = u.status === "online" ? "mdi:battery-alert-variant-outline" : "mdi:power-plug-off";
+      const left = u.status === "on_battery" || u.status === "low_battery";
+      const extra = left && num(u.runtime) !== null ? `, ${duration(u.runtime)} left` : "";
+      out.push([icon, `UPS ${u.model || u.name}: ${u.problems.join(", ")}${extra}`, `ups_${u.id}_status`]);
     }
     if (m.clock && m.clock.synced === false) {
       out.push(["mdi:clock-alert-outline", "Clock not synchronised", "clock"]);
@@ -1004,6 +1035,54 @@ class HostvaneCard extends HTMLElement {
         <div class="plist">${list}</div>`;
     };
     return ["mdi:format-list-numbered", "Processes", summary, body];
+  }
+
+  _ups(m) {
+    const list = m.ups || [];
+    if (!list.length) return null;
+    const worst = list.find((u) => u.status !== "online") || list[0];
+    const st = UPS_STATE[worst.status] || UPS_STATE.unknown;
+    const summary = `<span class="chip" style="--c:${st.color}">${list.length > 1 && worst.status === "online" ? `${list.length} on mains` : st.label}</span>
+      <span><b style="color:${chargeColor(worst.charge)}">${pct(worst.charge, 0)}</b></span>
+      ${num(worst.runtime) !== null ? `<span class="muted">${duration(worst.runtime)}</span>` : ""}
+      ${num(worst.load) !== null ? `<span><span class="muted">load</span> <b style="color:${level(worst.load, 60, 80) || "inherit"}">${pct(worst.load, 0)}</b></span>` : ""}`;
+    const one = (u) => {
+      const s = UPS_STATE[u.status] || UPS_STATE.unknown;
+      const volts = (v) => (num(v) !== null ? `${num(v).toFixed(1)} V` : null);
+      const facts = [
+        volts(u.input_voltage) && `in ${volts(u.input_voltage)}`,
+        volts(u.output_voltage) && `out ${volts(u.output_voltage)}`,
+        volts(u.battery_voltage) && `battery ${volts(u.battery_voltage)}`,
+        num(u.input_frequency) !== null && `${num(u.input_frequency).toFixed(1)} Hz`,
+        num(u.temperature) !== null && `${Math.round(u.temperature)}°C`,
+        u.test_result && `self-test: ${esc(u.test_result.toLowerCase())}`,
+      ].filter(Boolean);
+      const power = num(u.power) !== null ? `${Math.round(u.power)} W${num(u.power_nominal) ? ` of ${Math.round(u.power_nominal)} W` : ""}` : "";
+      const name = u.model || u.name;
+      // The description often just repeats the model; then the NUT name
+      // (what `upsc` takes) is the more useful second line.
+      const desc = u.description && !(u.model && u.description.includes(u.model)) ? u.description : u.model ? u.name : "";
+      return `<div class="disk ups">
+        <div class="d-top" data-action="info" data-arg="ups_${esc(u.id)}_status">
+          <b>${esc(name)}</b>
+          <span class="d-model muted">${esc(desc)}</span>
+          <span class="chip" style="--c:${s.color}">${s.label}${u.charging ? " · charging" : ""}</span>
+        </div>
+        <div class="meter tight" data-action="info" data-arg="ups_${esc(u.id)}_battery_charge"><span class="m-name">Battery</span>
+          ${plainBar(u.charge, chargeColor(u.charge))}<span class="m-val">${pct(u.charge, 0)}</span>
+          <span class="m-sub">${num(u.runtime) !== null ? `${duration(u.runtime)} left` : ""}</span></div>
+        <div class="meter tight" data-action="info" data-arg="ups_${esc(u.id)}_load"><span class="m-name">Load</span>
+          ${bar(u.load, level(u.load, 60, 80) || C.cpu)}<span class="m-val">${pct(u.load, 0)}</span>
+          <span class="m-sub">${power}</span></div>
+        <div class="d-sub">${facts.join(" · ")}</div>
+        ${(u.problems || []).map((r) => `<div class="d-why" style="color:${u.status === "online" ? UPS_STATE.on_battery.color : s.color}">${esc(r)}</div>`).join("")}
+      </div>`;
+    };
+    const body = () => {
+      const note = m.collectors?.ups_error ? `<div class="muted small pad">${esc(m.collectors.ups_error)}</div>` : "";
+      return `${list.map(one).join("")}${note}`;
+    };
+    return ["mdi:power-plug-battery", "UPS", summary, body];
   }
 
   _gpu(m) {
@@ -1380,6 +1459,8 @@ ha-icon { --mdc-icon-size: 18px; }
 .d-sub { font-size: 11px; color: var(--secondary-text-color); margin-top: 2px; padding-left: 17px; }
 .d-why { font-size: 12px; font-weight: 500; padding-left: 17px; margin-top: 2px; }
 .meter.tight { padding: 2px 0 0 17px; grid-template-columns: 34px 1fr 46px minmax(70px, 30%); }
+.ups .meter.tight { padding-left: 0; grid-template-columns: 52px 1fr 46px minmax(70px, 30%); }
+.ups .d-sub, .ups .d-why { padding-left: 0; }
 .cap.top { margin-top: 10px; }
 .temp { border-radius: 10px; padding: 8px 10px; cursor: pointer; background: color-mix(in srgb, var(--c) 12%, transparent); }
 .t-val { display: block; font-size: 18px; font-weight: 600; color: var(--c); }
@@ -1405,7 +1486,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "hostvane-card",
   name: "hostvane host",
-  description: "CPU, memory, network, filesystems, disks and processes of a Linux host, with everything else hostvane reads a tap away.",
+  description: "CPU, memory, network, filesystems, disks, UPS and processes of a Linux host, with everything else hostvane reads a tap away.",
   preview: true,
   documentationURL: "https://github.com/johnbr/ha-hostvane#the-card",
 });

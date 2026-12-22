@@ -135,6 +135,33 @@ pub fn render(m: &Metrics) -> String {
         o.put("gpu_temperature_celsius", G, "GPU temperature.", &l, g.temperature);
         o.put("gpu_power_watts", G, "GPU power draw.", &l, g.power);
     }
+    // Families must stay contiguous: one loop per family.
+    for u in &m.ups {
+        let v = match u.status {
+            "online" => Some(1.0),
+            "on_battery" => Some(0.5),
+            "low_battery" | "offline" => Some(0.0),
+            _ => None,
+        };
+        let l = [("ups", u.name.as_str())];
+        o.put("ups_status", G, "1 on mains, 0.5 on battery, 0 low battery or not reporting.", &l, v);
+    }
+    for u in &m.ups {
+        let l = [("ups", u.name.as_str())];
+        o.put("ups_battery_charge_percent", G, "UPS battery charge.", &l, u.charge);
+    }
+    for u in &m.ups {
+        let l = [("ups", u.name.as_str())];
+        o.put("ups_runtime_seconds", G, "UPS runtime left at the present load.", &l, u.runtime);
+    }
+    for u in &m.ups {
+        let l = [("ups", u.name.as_str())];
+        o.put("ups_load_percent", G, "UPS load, percent of rated.", &l, u.load);
+    }
+    for u in &m.ups {
+        let l = [("ups", u.name.as_str())];
+        o.put("ups_power_watts", G, "UPS output power.", &l, u.power);
+    }
     if let Some(r) = &m.smart {
         // Families must stay contiguous: one loop per family.
         for d in &r.disks {

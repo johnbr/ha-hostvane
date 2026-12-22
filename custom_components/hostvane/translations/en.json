@@ -315,6 +315,54 @@
       },
       "disk_temperature": {
         "name": "Disk {name} temperature"
+      },
+      "ups_status": {
+        "name": "{name} status",
+        "state": {
+          "online": "On mains",
+          "on_battery": "On battery",
+          "low_battery": "Battery low",
+          "offline": "Not reporting",
+          "unknown": "Unknown"
+        },
+        "state_attributes": {
+          "model": {
+            "name": "Model"
+          },
+          "flags": {
+            "name": "NUT status flags"
+          },
+          "problems": {
+            "name": "Problems"
+          },
+          "test_result": {
+            "name": "Last self-test"
+          }
+        }
+      },
+      "ups_battery_charge": {
+        "name": "{name} battery charge"
+      },
+      "ups_runtime": {
+        "name": "{name} runtime"
+      },
+      "ups_load": {
+        "name": "{name} load"
+      },
+      "ups_power": {
+        "name": "{name} power"
+      },
+      "ups_input_voltage": {
+        "name": "{name} input voltage"
+      },
+      "ups_output_voltage": {
+        "name": "{name} output voltage"
+      },
+      "ups_battery_voltage": {
+        "name": "{name} battery voltage"
+      },
+      "ups_input_frequency": {
+        "name": "{name} input frequency"
       }
     },
     "binary_sensor": {
@@ -350,6 +398,14 @@
         "state_attributes": {
           "disks": {
             "name": "Disks"
+          }
+        }
+      },
+      "ups_problem": {
+        "name": "{name} problem",
+        "state_attributes": {
+          "problems": {
+            "name": "Problems"
           }
         }
       }
