@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/johnbr/ha-hostvane/compare/v0.5.1...v0.6.0) (2026-12-22)
+
+
+### Features
+
+* disk health (SMART) from a root helper; the card's Disks fold shows it ([#18](https://github.com/johnbr/ha-hostvane/issues/18)) ([839579c](https://github.com/johnbr/ha-hostvane/commit/839579c92087d6b7df14999574b165500f0be8d0))
+
 ## [0.5.1](https://github.com/johnbr/ha-hostvane/compare/v0.5.0...v0.5.1) (2026-12-19)
 
 
