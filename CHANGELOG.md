@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/johnbr/ha-hostvane/compare/v0.7.0...v0.8.0) (2026-12-22)
+
+
+### Features
+
+* **card:** Disks and UPS fold behind Show more by default; their alerts still show at the top ([#24](https://github.com/johnbr/ha-hostvane/issues/24)) ([8ee4dde](https://github.com/johnbr/ha-hostvane/commit/8ee4dde4892a98cffea1d17a40aafbd142bdfd84))
+
 ## [0.7.0](https://github.com/johnbr/ha-hostvane/compare/v0.6.1...v0.7.0) (2026-12-22)
 
 
