@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/johnbr/ha-hostvane/compare/v0.6.0...v0.6.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **card:** self-test ages read "4 h ago" / "3 d ago", not "4h 0m ago" ([#20](https://github.com/johnbr/ha-hostvane/issues/20)) ([de7c1fe](https://github.com/johnbr/ha-hostvane/commit/de7c1fee1cf6868a529844d0e3013259bfe49ece))
+
 ## [0.6.0](https://github.com/johnbr/ha-hostvane/compare/v0.5.1...v0.6.0) (2026-12-22)
 
 
