@@ -54,6 +54,21 @@
 #include = []
 #exclude = ["loop*", "ram*", "zram*", "nbd*", "sr*", "fd*"]
 
+[smart]
+# Disk health. smartctl (smartmontools) needs root, so the agent doesn't run
+# it: "hostvane smart", started as root by the hostvane-smart systemd timer
+# or OpenRC service, writes the readings to state_dir for the agent to serve.
+# A disk in standby is not woken; it keeps its last reading.
+#enabled = true
+# Seconds between checks for the OpenRC service (300-86400); the systemd
+# timer has its own schedule (30 minutes).
+#interval = 1800
+# Seconds before smartctl is stopped on one disk (a failing disk can hang).
+#timeout = 60
+# Block device globs not to check, beyond [disks]' own filters.
+#exclude = []
+#smartctl = "smartctl"
+
 [processes]
 #enabled = true
 # Seconds between scans of the process table (5-600). Each scan reads every

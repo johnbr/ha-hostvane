@@ -27,6 +27,7 @@ The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It r
 - Pressure stall information (CPU, memory and I/O), see [below](#pressure-stall-information).
 - Swap-in and swap-out traffic, major faults and OOM kills.
 - Busy time and throughput for each whole disk, including md and dm devices.
+- Each physical disk's SMART health, see [below](#disk-health-smart): ok, warning or failing, with the reasons, plus temperature, wear and the last self-test.
 - CPU, memory and memory pressure of chosen cgroups: Docker, Kubernetes, or a single service.
 - Whether each service that starts at boot is running, from OpenRC's or systemd's own files. Under OpenRC, a supervised daemon that died is reported as `crashed`.
 - NVIDIA and AMD GPUs: utilization, memory, temperature and power.
@@ -38,6 +39,21 @@ The process scan, the GPU reading and everything else each run on their own thre
 ### Pressure stall information
 
 PSI tells you how much of the time work was waiting for CPU, memory or I/O. It is often a better health signal than usage. Most distribution kernels have it. Kernels built with `CONFIG_PSI_DEFAULT_DISABLED=y`, Gentoo's default among them, switch it off unless the kernel command line includes `psi=1`. Without PSI the agent reports `"pressure_status": "unavailable"`, and Home Assistant shows a repair notice for that host. After a reboot with `psi=1`, the pressure sensors appear on their own.
+
+### Disk health (SMART)
+
+Reading SMART needs root, and the agent never runs as root. So a small helper does it: `hostvane smart`, run as root by the `hostvane-smart.timer` systemd timer, or by the `hostvane-smart` OpenRC service. Every 30 minutes it runs `smartctl` (from smartmontools) on each physical disk and writes a summary to `/var/lib/hostvane/smart.json`, which the agent serves. A disk in standby isn't woken; it keeps its last reading, marked asleep. Run `sudo hostvane smart` to check by hand.
+
+The verdict uses only what each drive reports, so it means the same on any host:
+
+| | |
+|---|---|
+| **Failing** | The drive's own SMART check failed; an attribute is failing now; pending or offline-uncorrectable sectors; the last self-test failed; an NVMe critical warning (other than temperature). |
+| **Warning** | Reallocated sectors; interface CRC errors (often a cable); NVMe media errors; 90 % or more of rated endurance used, or spare below its threshold; hotter than the drive's own limit (or 55 °C for a hard disk, 70 °C for an SSD, when it doesn't state one). |
+
+An aborted self-test is not a failure: suspending or rebooting a host aborts one routinely. The helper doesn't start self-tests; smartd can schedule them.
+
+In Home Assistant each disk gets a health sensor, and the host a **Disk health** problem sensor that turns on when any disk warns or fails. Disk temperatures are sensors too, off by default. Without smartmontools there are simply no SMART readings.
 
 ### GPUs
 
@@ -60,11 +76,11 @@ The package starts the agent straight away, as Debian services do.
 
 ```sh
 sudo dnf install ./hostvane-*.x86_64.rpm     # or .aarch64.rpm
-sudo systemctl enable --now hostvane
+sudo systemctl enable --now hostvane hostvane-smart.timer
 sudo hostvane pair
 ```
 
-Both packages install the binary to `/usr/bin`, a systemd service and sleep hook, and `/etc/hostvane/hostvane.toml`. They also create the `hostvane` user, adding it to the GPU group when there's an NVIDIA card. When avahi is installed, they announce the agent over mDNS. Removing the package stops the agent. `apt purge` also deletes the token, the certificate and the user; after `dnf remove` these stay, so a reinstall pairs as before.
+Both packages install the binary to `/usr/bin`, a systemd service and sleep hook, the [disk health](#disk-health-smart) timer (they recommend smartmontools), and `/etc/hostvane/hostvane.toml`. They also create the `hostvane` user, adding it to the GPU group when there's an NVIDIA card. When avahi is installed, they announce the agent over mDNS. Removing the package stops the agent. `apt purge` also deletes the token, the certificate and the user; after `dnf remove` these stay, so a reinstall pairs as before.
 
 ### Gentoo
 
@@ -77,6 +93,7 @@ printf '[hostvane]\nlocation = /var/db/repos/hostvane\n' | sudo tee /etc/portage
 echo '*/*::hostvane ~amd64' | sudo tee -a /etc/portage/package.accept_keywords/hostvane   # ~arm64 on arm64
 sudo emerge app-admin/hostvane
 sudo rc-update add hostvane default && sudo rc-service hostvane start   # or: systemctl enable --now hostvane
+sudo rc-update add hostvane-smart default && sudo rc-service hostvane-smart start   # disk health; or: systemctl enable --now hostvane-smart.timer
 sudo emerge --config app-admin/hostvane
 ```
 
@@ -101,7 +118,7 @@ sudo ./install.sh agent/target/release/hostvane
 - creates a `hostvane` system user;
 - installs the binary to `/usr/local/bin`;
 - writes `/etc/hostvane/hostvane.toml` (only if it doesn't exist yet);
-- adds and starts a systemd or OpenRC service;
+- adds and starts a systemd or OpenRC service, and the root helper for [disk health](#disk-health-smart);
 - installs a sleep hook for elogind or systemd, so a suspend shows in Home Assistant as `asleep`;
 - prints the pairing string.
 
@@ -159,15 +176,17 @@ device_id: 0123456789abcdef0123456789abcdef
 ```
 
 By default it shows CPU and memory tiles with charts of the last six hours,
-then network, storage and processes as folds: each is one line with a summary
-(the total traffic, the fullest filesystem, the top process) that opens to the
-detail on a tap. Network starts open. The processes fold opens to the top ten,
-sortable by CPU or memory. **Show more** adds folds for pressure, temperatures,
-GPUs, disk activity, cgroups, services and system details, each summarised the
-same way: disk activity, for instance, shows the total read and write rate and
-the busiest disk, and opens to every disk. Each browser remembers which folds
-it left open, per host. Problems (hung tasks, failed services, an
-unsynchronised clock) always show at the top.
+then network, filesystems, disks and processes as folds: each is one line with
+a summary (the total traffic, the fullest filesystem, the disks' health and
+total read and write rate, the top process) that opens to the detail on a tap.
+Network starts open. The disks fold opens to each disk's SMART health, model,
+temperature, age, wear, last self-test and activity, with any other block
+devices (md, dm) below; idle ones fold away. The processes fold opens to the
+top ten, sortable by CPU or memory. **Show more** adds folds for pressure,
+temperatures, GPUs, cgroups, services and system details, summarised the same
+way. Each browser remembers which folds it left open, per host. Problems (hung
+tasks, failed services, a failing disk, an unsynchronised clock) always show at
+the top.
 
 | Show more, every fold closed | The process list, sortable by CPU or memory |
 |---|---|
@@ -184,7 +203,7 @@ process names changed.
 | `name` | the entry's title | |
 | `hours_to_show` | `6` | Chart history, 1-168 hours. |
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
-| `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown. Others: `pressure`, `temperatures`, `gpu`, `disks`, `cgroups`, `services`, `system`. |
+| `sections` | `[cpu, memory, network, storage, disks, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
 | `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
@@ -207,6 +226,7 @@ Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) list
 - Sampling intervals.
 - `[cgroups] paths`: which cgroups to report, for example `openrc.postgresql-18` or `system.slice/nginx.service`.
 - `[services] watch`: which services to watch, if not the ones that start at boot.
+- `[smart]`: turn disk health off, change the OpenRC helper's interval, or leave disks out.
 - `[processes] names = "full"` to report full command lines. This is off by default, because command lines can carry passwords.
 - `prometheus = true` to serve `/metrics`.
 

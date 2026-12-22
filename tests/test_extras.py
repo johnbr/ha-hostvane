@@ -240,3 +240,80 @@ async def test_older_agent_has_none_of_it(
     assert not ir.async_get(hass).async_get_issue(
         DOMAIN, f"psi_unavailable_{entry.entry_id}"
     )
+
+
+SMART: dict[str, Any] = {
+    "updated": 1_797_896_952.0,
+    "age": 60.0,
+    "disks": [
+        {
+            "name": "nvme0n1",
+            "model": "Example NVMe 1TB",
+            "kind": "nvme",
+            "capacity": 1_000_204_886_016,
+            "passed": True,
+            "temperature": 41.0,
+            "power_on_hours": 5806,
+            "wear_percent": 3.0,
+            "self_test": {
+                "kind": "Short",
+                "status": "Completed without error",
+                "passed": True,
+                "hours_ago": 3,
+            },
+            "status": "ok",
+            "reasons": [],
+            "checked": 1_797_896_952.0,
+            "standby": False,
+        },
+        {
+            "name": "sda",
+            "model": "Example HDD 8TB",
+            "kind": "hdd",
+            "temperature": 38.0,
+            "power_on_hours": 44000,
+            "status": "ok",
+            "reasons": [],
+            "checked": 1_797_896_952.0,
+            "standby": True,
+        },
+    ],
+}
+
+
+async def test_disk_health(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    state = {"metrics": _metrics(smart=copy.deepcopy(SMART))}
+    await _setup(hass, entry, agent, state)
+    s = hass.states.get
+    health = s("sensor.norm_disk_nvme0n1_health")
+    assert health.state == "ok"
+    assert health.attributes["model"] == "Example NVMe 1TB"
+    assert health.attributes["last_self_test"] == "Completed without error"
+    assert s("sensor.norm_disk_sda_health").attributes["asleep"] is True
+    # Temperatures change often: off by default.
+    assert s("sensor.norm_disk_sda_temperature") is None
+    assert s("binary_sensor.norm_disk_health").state == "off"
+
+    smart = copy.deepcopy(SMART)
+    smart["disks"][1] |= {"status": "fail", "reasons": ["2 pending sectors"]}
+    state["metrics"] = _metrics(smart=smart)
+    await _tick(hass, freezer)
+    assert s("sensor.norm_disk_sda_health").state == "fail"
+    problem = s("binary_sensor.norm_disk_health")
+    assert problem.state == "on"
+    assert problem.attributes["disks"] == [
+        {"name": "sda", "status": "fail", "reasons": ["2 pending sectors"]}
+    ]
+
+
+async def test_no_disk_health_without_the_helper(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    await _setup(hass, entry, agent, {"metrics": _metrics()})
+    assert hass.states.get("binary_sensor.norm_disk_health") is None
+    assert hass.states.get("sensor.norm_disk_sda_health") is None

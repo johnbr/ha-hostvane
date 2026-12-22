@@ -1,0 +1,115 @@
+{
+ "json_format_version": [
+  1,
+  0
+ ],
+ "smartctl": {
+  "version": [
+   7,
+   5
+  ],
+  "exit_status": 0
+ },
+ "device": {
+  "name": "/dev/nvme0n1",
+  "info_name": "/dev/nvme0n1",
+  "type": "nvme",
+  "protocol": "NVMe"
+ },
+ "model_name": "Samsung SSD 980 PRO 1TB",
+ "user_capacity": {
+  "blocks": 1953525168,
+  "bytes": 1000204886016
+ },
+ "smart_support": {
+  "available": true,
+  "enabled": true
+ },
+ "smart_status": {
+  "passed": true,
+  "nvme": {
+   "value": 0
+  }
+ },
+ "nvme_smart_health_information_log": {
+  "nsid": 1,
+  "critical_warning": 0,
+  "temperature": 41,
+  "available_spare": 100,
+  "available_spare_threshold": 10,
+  "percentage_used": 3,
+  "data_units_read": 121999560,
+  "data_units_written": 43535998,
+  "host_reads": 810473055,
+  "host_writes": 469612429,
+  "controller_busy_time": 8131,
+  "power_cycles": 2684,
+  "power_on_hours": 5806,
+  "unsafe_shutdowns": 89,
+  "media_errors": 0,
+  "num_err_log_entries": 0,
+  "warning_temp_time": 23,
+  "critical_comp_time": 0,
+  "temperature_sensors": [
+   41,
+   43
+  ]
+ },
+ "temperature": {
+  "op_limit_max": 82,
+  "critical_limit_max": 85,
+  "current": 41
+ },
+ "power_on_time": {
+  "hours": 5806
+ },
+ "nvme_self_test_log": {
+  "nsid": -1,
+  "current_self_test_operation": {
+   "value": 0,
+   "string": "No self-test in progress"
+  },
+  "table": [
+   {
+    "self_test_code": {
+     "value": 1,
+     "string": "Short"
+    },
+    "self_test_result": {
+     "value": 0,
+     "string": "Completed without error"
+    },
+    "power_on_hours": 5803
+   },
+   {
+    "self_test_code": {
+     "value": 1,
+     "string": "Short"
+    },
+    "self_test_result": {
+     "value": 0,
+     "string": "Completed without error"
+    },
+    "power_on_hours": 5796
+   },
+   {
+    "self_test_code": {
+     "value": 1,
+     "string": "Short"
+    },
+    "self_test_result": {
+     "value": 0,
+     "string": "Completed without error"
+    },
+    "power_on_hours": 5789
+   }
+  ]
+ },
+ "endurance_used": {
+  "current_percent": 3
+ },
+ "spare_available": {
+  "current_percent": 100,
+  "threshold_percent": 10
+ }
+}

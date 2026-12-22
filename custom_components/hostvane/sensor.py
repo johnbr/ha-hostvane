@@ -510,6 +510,61 @@ def _disk_sensors(name: str) -> list[HostvaneSensorDescription]:
     ]
 
 
+SMART_STATES = ["ok", "warn", "fail", "unknown"]
+
+
+def _smart_disk(name: str) -> Callable[[Data], Data | None]:
+    def fn(d: Data) -> Data | None:
+        for item in (d.get("smart") or {}).get("disks") or []:
+            if isinstance(item, dict) and item.get("name") == name:
+                return item
+        return None
+
+    return fn
+
+
+def _smart_sensors(name: str) -> list[HostvaneSensorDescription]:
+    disk = _smart_disk(name)
+
+    def attrs(d: Data) -> dict[str, Any] | None:
+        x = disk(d)
+        if x is None:
+            return None
+        test = x.get("self_test") or {}
+        return {
+            "model": x.get("model"),
+            "kind": x.get("kind"),
+            "reasons": x.get("reasons") or [],
+            "power_on_hours": x.get("power_on_hours"),
+            "wear_percent": x.get("wear_percent"),
+            "last_self_test": test.get("status"),
+            "asleep": bool(x.get("standby")),
+        }
+
+    return [
+        # SMART checks run every half hour by default and the verdict
+        # rarely moves, so this costs next to nothing in the recorder.
+        HostvaneSensorDescription(
+            key=f"smart_{name}_health",
+            translation_key="disk_health",
+            value_fn=lambda d: (x := disk(d)) and x.get("status"),
+            device_class=SensorDeviceClass.ENUM,
+            options=SMART_STATES,
+            attrs_fn=attrs,
+        ),
+        HostvaneSensorDescription(
+            key=f"smart_{name}_temperature",
+            translation_key="disk_temperature",
+            value_fn=lambda d: (x := disk(d)) and x.get("temperature"),
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            device_class=SensorDeviceClass.TEMPERATURE,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=0,
+            entity_registry_enabled_default=False,
+        ),
+    ]
+
+
 def _cgroup_sensors(cid: str) -> list[HostvaneSensorDescription]:
     g = _finder("cgroups", "id", cid)
     return [
@@ -609,6 +664,10 @@ def _item_entities(
         if isinstance(d, dict) and d.get("name"):
             for desc in _disk_sensors(d["name"]):
                 add(desc, {"name": d["name"]})
+    for x in (data.get("smart") or {}).get("disks") or []:
+        if isinstance(x, dict) and x.get("name"):
+            for desc in _smart_sensors(x["name"]):
+                add(desc, {"name": x["name"]})
     for c in data.get("cgroups") or []:
         if isinstance(c, dict) and c.get("id"):
             for desc in _cgroup_sensors(c["id"]):

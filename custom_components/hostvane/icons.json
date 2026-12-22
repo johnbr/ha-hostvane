@@ -162,6 +162,13 @@
       },
       "gpu_memory": {
         "default": "mdi:expansion-card"
+      },
+      "disk_health": {
+        "default": "mdi:harddisk",
+        "state": {
+          "warn": "mdi:harddisk-plus",
+          "fail": "mdi:harddisk-remove"
+        }
       }
     },
     "binary_sensor": {
@@ -179,6 +186,12 @@
       },
       "service": {
         "default": "mdi:cog"
+      },
+      "disk_health": {
+        "default": "mdi:harddisk",
+        "state": {
+          "on": "mdi:harddisk-remove"
+        }
       }
     }
   }

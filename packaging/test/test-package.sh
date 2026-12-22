@@ -29,6 +29,8 @@ id hostvane
 test -f /etc/hostvane/hostvane.toml
 test -x /usr/lib/systemd/system-sleep/hostvane
 grep -q 'ExecStart=/usr/bin/hostvane run' /usr/lib/systemd/system/hostvane.service
+grep -q 'ExecStart=/usr/bin/hostvane smart' /usr/lib/systemd/system/hostvane-smart.service
+grep -q 'OnUnitActiveSec=' /usr/lib/systemd/system/hostvane-smart.timer
 grep -q /usr/bin/hostvane /usr/lib/systemd/system-sleep/hostvane
 test "$(stat -c %U:%a /var/lib/hostvane)" = hostvane:700
 
@@ -46,6 +48,7 @@ else
 fi
 test ! -e /usr/bin/hostvane
 test ! -e /usr/lib/systemd/system/hostvane.service
+test ! -e /usr/lib/systemd/system/hostvane-smart.timer
 
 # The release archive and install.sh, with no init system: installs to
 # /usr/local/bin and says how to start the agent by hand.

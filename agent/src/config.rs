@@ -34,6 +34,7 @@ pub struct Config {
     pub network: NetConfig,
     pub temperatures: TempConfig,
     pub disks: DiskConfig,
+    pub smart: SmartConfig,
     pub processes: ProcConfig,
     pub cgroups: CgroupConfig,
     pub services: ServiceConfig,
@@ -61,6 +62,7 @@ impl Default for Config {
             network: NetConfig::default(),
             temperatures: TempConfig::default(),
             disks: DiskConfig::default(),
+            smart: SmartConfig::default(),
             processes: ProcConfig::default(),
             cgroups: CgroupConfig::default(),
             services: ServiceConfig::default(),
@@ -138,6 +140,32 @@ impl Default for DiskConfig {
             include: Vec::new(),
             exclude: ["loop*", "ram*", "zram*", "nbd*", "sr*", "fd*"].iter().map(|s| s.to_string()).collect(),
         }
+    }
+}
+
+/// Disk health. Reading SMART needs root, so the agent never runs smartctl
+/// itself: `hostvane smart`, run as root by a timer or its own service,
+/// writes `<state_dir>/smart.json`, and the agent reports what it finds there.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SmartConfig {
+    /// Report the disks' SMART health (when `hostvane smart` has run).
+    pub enabled: bool,
+    /// Seconds between checks for `hostvane smart --loop` (300-86400). The
+    /// systemd timer has its own schedule.
+    pub interval: f64,
+    /// Seconds one disk may take before smartctl is stopped (5-600): a
+    /// failing disk can hang a SMART command.
+    pub timeout: f64,
+    /// Block device globs never checked, beyond `[disks]`' own filters.
+    pub exclude: Vec<String>,
+    /// The smartctl program, found on PATH unless a full path is given.
+    pub smartctl: String,
+}
+
+impl Default for SmartConfig {
+    fn default() -> Self {
+        SmartConfig { enabled: true, interval: 1800.0, timeout: 60.0, exclude: Vec::new(), smartctl: "smartctl".into() }
     }
 }
 
@@ -270,6 +298,12 @@ impl Config {
         }
         if !(10.0..=3600.0).contains(&self.gpu.interval) {
             return Err("gpu.interval must be between 10 and 3600 seconds".into());
+        }
+        if !(300.0..=86400.0).contains(&self.smart.interval) {
+            return Err("smart.interval must be between 300 and 86400 seconds".into());
+        }
+        if !(5.0..=600.0).contains(&self.smart.timeout) {
+            return Err("smart.timeout must be between 5 and 600 seconds".into());
         }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
             return Err("tls_cert and tls_key must be set together".into());

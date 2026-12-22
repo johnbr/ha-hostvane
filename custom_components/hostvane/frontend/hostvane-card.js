@@ -12,17 +12,17 @@
 
 const CARD_VERSION = "0.4.0";
 
-const BASIC = ["cpu", "memory", "network", "storage", "processes"];
+const BASIC = ["cpu", "memory", "network", "storage", "disks", "processes"];
 const SECTIONS = {
   cpu: "CPU",
   memory: "Memory",
   network: "Network",
-  storage: "Storage",
+  storage: "Filesystems",
+  disks: "Disks",
   processes: "Top processes",
   pressure: "Pressure",
   temperatures: "Temperatures",
   gpu: "GPU",
-  disks: "Disk activity",
   cgroups: "Containers and cgroups",
   services: "Services",
   system: "System",
@@ -79,6 +79,24 @@ function bytes(v, digits = 1) {
   }
   return `${v.toFixed(i === 0 ? 0 : v >= 100 ? 0 : digits)} ${units[i]}`;
 }
+
+/** Drive sizes the way drives are sold: decimal, "10 TB". */
+function capacity(v) {
+  v = num(v);
+  if (!v) return "";
+  for (const [u, d] of [["TB", 1e12], ["GB", 1e9]]) {
+    if (v >= d) return `${+(v / d).toFixed(v / d >= 10 ? 0 : 1)} ${u}`;
+  }
+  return bytes(v, 0);
+}
+
+const HEALTH = {
+  ok: { label: "OK", color: "var(--success-color, #43a047)" },
+  warn: { label: "Warning", color: "var(--warning-color, #ffa000)" },
+  fail: { label: "Failing", color: "var(--error-color, #db4437)" },
+  unknown: { label: "Unknown", color: "var(--disabled-text-color, #9e9e9e)" },
+};
+const HEALTH_ORDER = { fail: 0, warn: 1, unknown: 2, ok: 3 };
 
 function rate(v, unit) {
   v = num(v);
@@ -740,11 +758,11 @@ class HostvaneCard extends HTMLElement {
     const folds = [
       ["network", () => this._network(m)],
       ["storage", () => this._storage(m)],
+      ["disks", () => this._disks(m)],
       ["processes", () => this._processes(m)],
       ["gpu", () => this._gpu(m)],
       ["pressure", () => this._pressure(m)],
       ["temperatures", () => this._temps(m)],
-      ["disks", () => this._disks(m)],
       ["cgroups", () => this._cgroups(m)],
       ["services", () => this._servicesSection(m)],
       ["system", () => this._system(m, s)],
@@ -809,6 +827,9 @@ class HostvaneCard extends HTMLElement {
     const bad = (m.services?.services || []).filter((x) => x.state === "failed" || x.state === "crashed");
     if (bad.length) {
       out.push(["mdi:alert-circle", `Failed: ${bad.map((x) => x.name).join(", ")}`, "services"]);
+    }
+    for (const x of (m.smart?.disks || []).filter((d) => d.status === "fail")) {
+      out.push(["mdi:harddisk-remove", `Disk ${x.name} failing: ${(x.reasons || []).join(", ")}`, `smart_${x.name}_health`]);
     }
     if (m.clock && m.clock.synced === false) {
       out.push(["mdi:clock-alert-outline", "Clock not synchronised", "clock"]);
@@ -932,7 +953,7 @@ class HostvaneCard extends HTMLElement {
           <span class="m-val">${pct(f.used_percent)}</span>
           <span class="m-sub">${bytes(f.available, 0)} free</span></div>`)
         .join("");
-    return ["mdi:harddisk", "Storage", summary, body];
+    return ["mdi:folder-outline", "Filesystems", summary, body];
   }
 
   _processes(m) {
@@ -1063,27 +1084,88 @@ class HostvaneCard extends HTMLElement {
 
   _disks(m) {
     const all = (m.disks || []).slice().sort((a, b) => (b.busy_percent || 0) - (a.busy_percent || 0));
-    if (!all.length) return null;
+    const smart = (m.smart?.disks || [])
+      .slice()
+      .sort((a, b) => (HEALTH_ORDER[a.status] ?? 2) - (HEALTH_ORDER[b.status] ?? 2) || a.name.localeCompare(b.name));
+    if (!all.length && !smart.length) return null;
+    const byName = Object.fromEntries(all.map((d) => [d.name, d]));
     const busy = (d) => (d.busy_percent || 0) >= 0.05 || d.read_bytes_per_s || d.write_bytes_per_s;
     const rd = all.reduce((a, d) => a + (num(d.read_bytes_per_s) || 0), 0);
     const wr = all.reduce((a, d) => a + (num(d.write_bytes_per_s) || 0), 0);
-    const top = all[0];
-    const summary = `<span><span class="muted">R</span> <b>${rate(rd, "bytes")}</b></span>
-      <span><span class="muted">W</span> <b>${rate(wr, "bytes")}</b></span>
-      <span class="muted" title="Busiest disk">${esc(top.name)}</span><b style="color:${level(top.busy_percent) || "inherit"}">${pct(top.busy_percent)}</b>`;
-    const body = () => {
-      const disks = this._idleDisks ? all : all.filter(busy);
-      const idle = all.length - all.filter(busy).length;
-      return `<div class="muted small cap">busy · read / write</div>
-        ${disks
-          .map((d) => `<div class="meter" data-action="info" data-arg="disk_${esc(d.name)}_busy"><span class="m-name">${esc(d.name)}</span>
+    const io = `<span><span class="muted">R</span> <b>${rate(rd, "bytes")}</b></span>
+      <span><span class="muted">W</span> <b>${rate(wr, "bytes")}</b></span>`;
+    let summary;
+    if (smart.length) {
+      const n = (st) => smart.filter((d) => d.status === st).length;
+      const [st, text] = n("fail")
+        ? ["fail", `${n("fail")} failing`]
+        : n("warn")
+          ? ["warn", `${n("warn")} warning`]
+          : ["ok", `${n("ok")}${n("ok") < smart.length ? `/${smart.length}` : ""} healthy`];
+      summary = `<span class="chip" style="--c:${HEALTH[st].color}">${text}</span>${io}`;
+    } else {
+      const top = all[0];
+      summary = `${io}<span class="muted" title="Busiest disk">${esc(top.name)}</span><b style="color:${
+        level(top.busy_percent) || "inherit"
+      }">${pct(top.busy_percent)}</b>`;
+    }
+    const activity = (d) =>
+      d
+        ? `<div class="meter tight" data-action="info" data-arg="disk_${esc(d.name)}_busy"><span class="m-name muted small">busy</span>
             ${bar(d.busy_percent, level(d.busy_percent) || C.tx)}<span class="m-val">${pct(d.busy_percent)}</span>
-            <span class="m-sub">${rate(d.read_bytes_per_s, "bytes")} / ${rate(d.write_bytes_per_s, "bytes")}</span></div>`)
-          .join("")}
-        ${!disks.length ? `<div class="muted small pad">All ${all.length} disks idle.</div>` : ""}
-        ${idle ? `<div class="link" data-action="idle">${this._idleDisks ? "Hide" : "Show"} ${idle} idle</div>` : ""}`;
+            <span class="m-sub">${rate(d.read_bytes_per_s, "bytes")} / ${rate(d.write_bytes_per_s, "bytes")}</span></div>`
+        : "";
+    const health = (x) => {
+      const h = HEALTH[x.status] || HEALTH.unknown;
+      const t = x.self_test;
+      const facts = [
+        x.power_on_hours != null && `${(x.power_on_hours / 8766).toFixed(1)} years on`,
+        x.wear_percent != null && `${Math.round(x.wear_percent)}% worn`,
+        t &&
+          `self-test ${t.passed === false ? "failed" : t.passed ? "passed" : esc(t.status.toLowerCase())}${
+            t.hours_ago != null ? `, ${duration(t.hours_ago * 3600)} ago` : ""
+          }`,
+        x.standby && `asleep: reading from ${since(new Date(x.checked * 1000).toISOString())} ago`,
+      ].filter(Boolean);
+      const temp = num(x.temperature);
+      return `<div class="disk">
+        <div class="d-top" data-action="info" data-arg="smart_${esc(x.name)}_health">
+          <i class="dot" style="background:${h.color}" title="${h.label}"></i>
+          <b>${esc(x.name)}</b>
+          <span class="d-model muted" title="${esc(x.model || "")}">${esc(
+            [x.model, capacity(x.capacity)].filter(Boolean).join(" · "),
+          )}</span>
+          ${temp !== null ? `<span class="chip" style="--c:${tempColor(temp)}">${Math.round(temp)}°C</span>` : ""}
+        </div>
+        ${activity(byName[x.name])}
+        <div class="d-sub">${facts.join(" · ")}</div>
+        ${(x.reasons || []).map((r) => `<div class="d-why" style="color:${h.color}">${esc(r)}</div>`).join("")}
+      </div>`;
     };
-    return ["mdi:harddisk-plus", "Disk activity", summary, body];
+    const body = () => {
+      const checked = new Set(smart.map((d) => d.name));
+      const rest = all.filter((d) => !checked.has(d.name));
+      const shown = this._idleDisks ? rest : rest.filter(busy);
+      const idle = rest.length - rest.filter(busy).length;
+      const age = num(m.smart?.age);
+      const note = m.smart?.error
+        ? `<div class="muted small pad">${esc(m.smart.error)}</div>`
+        : smart.length && age !== null
+          ? `<div class="muted small">SMART checked ${duration(age)} ago</div>`
+          : "";
+      const others = rest.length
+        ? `<div class="muted small cap${smart.length ? " top" : ""}">${smart.length ? "Other block devices · " : ""}busy · read / write</div>
+          ${shown
+            .map((d) => `<div class="meter" data-action="info" data-arg="disk_${esc(d.name)}_busy"><span class="m-name">${esc(d.name)}</span>
+              ${bar(d.busy_percent, level(d.busy_percent) || C.tx)}<span class="m-val">${pct(d.busy_percent)}</span>
+              <span class="m-sub">${rate(d.read_bytes_per_s, "bytes")} / ${rate(d.write_bytes_per_s, "bytes")}</span></div>`)
+            .join("")}
+          ${!shown.length && !idle ? "" : !shown.length ? `<div class="muted small pad">All ${rest.length} idle.</div>` : ""}
+          ${idle ? `<div class="link" data-action="idle">${this._idleDisks ? "Hide" : "Show"} ${idle} idle</div>` : ""}`
+        : "";
+      return `${smart.map(health).join("")}${others}${note}`;
+    };
+    return ["mdi:harddisk", "Disks", summary, body];
   }
 
   _cgroups(m) {
@@ -1280,6 +1362,17 @@ ha-icon { --mdc-icon-size: 18px; }
   color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); }
 .temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
 .noinfo { cursor: default !important; }
+.disk { padding: 6px 0 8px; border-bottom: 1px solid color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+.disk:last-of-type { border-bottom: none; }
+.d-top { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; min-width: 0; }
+.d-top b { flex: none; }
+.d-model { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.d-top .chip { flex: none; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.d-sub { font-size: 11px; color: var(--secondary-text-color); margin-top: 2px; padding-left: 17px; }
+.d-why { font-size: 12px; font-weight: 500; padding-left: 17px; margin-top: 2px; }
+.meter.tight { padding: 2px 0 0 17px; grid-template-columns: 34px 1fr 46px minmax(70px, 30%); }
+.cap.top { margin-top: 10px; }
 .temp { border-radius: 10px; padding: 8px 10px; cursor: pointer; background: color-mix(in srgb, var(--c) 12%, transparent); }
 .t-val { display: block; font-size: 18px; font-weight: 600; color: var(--c); }
 .t-name { display: block; font-size: 11px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1304,7 +1397,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "hostvane-card",
   name: "hostvane host",
-  description: "CPU, memory, network, storage and processes of a Linux host, with everything else hostvane reads a tap away.",
+  description: "CPU, memory, network, filesystems, disks and processes of a Linux host, with everything else hostvane reads a tap away.",
   preview: true,
   documentationURL: "https://github.com/johnbr/ha-hostvane#the-card",
 });

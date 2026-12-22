@@ -14,6 +14,11 @@ CONF=/etc/hostvane/hostvane.toml
 install -d -m 0750 -o "$USER_NAME" -g "$USER_NAME" /run/hostvane
 install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" /var/lib/hostvane
 
+# The root SMART helper writes a report whether or not smartctl is there
+# (without it, the report says so) and the agent's user can read it.
+"$BIN" smart -c "$CONF"
+su -s /bin/sh "$USER_NAME" -c "test -r /var/lib/hostvane/smart.json"
+
 su -s /bin/sh "$USER_NAME" -c "exec $BIN run -c $CONF" &
 pid=$!
 i=0
