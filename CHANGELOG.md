@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/johnbr/ha-hostvane/compare/v0.6.1...v0.7.0) (2026-12-22)
+
+
+### Features
+
+* UPSes from NUT — the agent reads upsd itself, HA gets per-UPS sensors and a push on power loss, and the card gains a UPS fold ([#22](https://github.com/johnbr/ha-hostvane/issues/22)) ([3a4d355](https://github.com/johnbr/ha-hostvane/commit/3a4d355bc5b4483b71904e2e9474eabacb210b82))
+
 ## [0.6.1](https://github.com/johnbr/ha-hostvane/compare/v0.6.0...v0.6.1) (2026-12-22)
 
 
