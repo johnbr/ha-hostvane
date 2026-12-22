@@ -183,17 +183,18 @@ device_id: 0123456789abcdef0123456789abcdef
 ```
 
 By default it shows CPU and memory tiles with charts of the last six hours,
-then network, filesystems, disks, UPS and processes as folds: each is one line
-with a summary (the total traffic, the fullest filesystem, the disks' health and
-total read and write rate, whether the UPS is on mains or battery with its
-charge, runtime and load, the top process) that opens to the detail on a tap.
-The UPS fold appears only on a host with a UPS.
-Network starts open. The disks fold opens to each disk's SMART health, model,
-temperature, age, wear, last self-test and activity, with any other block
-devices (md, dm) below; idle ones fold away. The processes fold opens to the
-top ten, sortable by CPU or memory. **Show more** adds folds for pressure,
-temperatures, GPUs, cgroups, services and system details, summarised the same
-way. Each browser remembers which folds it left open, per host. Problems (hung
+then network, filesystems and processes as folds: each is one line with a
+summary (the total traffic, the fullest filesystem, the top process) that opens
+to the detail on a tap.
+Network starts open. The processes fold opens to the top ten, sortable by CPU
+or memory. **Show more** adds folds for disks, the UPS, pressure, temperatures,
+GPUs, cgroups, services and system details, summarised the same way. The disks
+fold shows the disks' health and total read and write rate, and opens to each
+disk's SMART health, model, temperature, age, wear, last self-test and
+activity, with any other block devices (md, dm) below; idle ones fold away. The
+UPS fold, on a host with one, shows whether it is on mains or battery with its
+charge, runtime and load, and opens to charge and load bars, power, voltages
+and the last self-test. Each browser remembers which folds it left open, per host. Problems (hung
 tasks, failed services, a failing disk, a UPS on battery or needing a new
 battery, an unsynchronised clock) always show at the top.
 
@@ -212,7 +213,7 @@ process names changed.
 | `name` | the entry's title | |
 | `hours_to_show` | `6` | Chart history, 1-168 hours. |
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
-| `sections` | `[cpu, memory, network, storage, disks, ups, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
+| `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `disks`, `ups`, `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
 | `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
