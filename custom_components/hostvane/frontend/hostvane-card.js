@@ -12,7 +12,7 @@
 
 const CARD_VERSION = "0.4.0";
 
-const BASIC = ["cpu", "memory", "network", "storage", "disks", "ups", "processes"];
+const BASIC = ["cpu", "memory", "network", "storage", "processes"];
 const SECTIONS = {
   cpu: "CPU",
   memory: "Memory",
@@ -1486,7 +1486,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "hostvane-card",
   name: "hostvane host",
-  description: "CPU, memory, network, filesystems, disks, UPS and processes of a Linux host, with everything else hostvane reads a tap away.",
+  description: "CPU, memory, network, filesystems and processes of a Linux host, with disks, UPS and everything else hostvane reads a tap away.",
   preview: true,
   documentationURL: "https://github.com/johnbr/ha-hostvane#the-card",
 });
