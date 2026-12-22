@@ -90,6 +90,14 @@ function capacity(v) {
   return bytes(v, 0);
 }
 
+/** Self-test ages come in whole power-on hours: "now", "5 h ago", "3 d ago". */
+function hoursAgo(h) {
+  h = num(h);
+  if (h === null) return "";
+  if (h < 1) return "this hour";
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
 const HEALTH = {
   ok: { label: "OK", color: "var(--success-color, #43a047)" },
   warn: { label: "Warning", color: "var(--warning-color, #ffa000)" },
@@ -1123,7 +1131,7 @@ class HostvaneCard extends HTMLElement {
         x.wear_percent != null && `${Math.round(x.wear_percent)}% worn`,
         t &&
           `self-test ${t.passed === false ? "failed" : t.passed ? "passed" : esc(t.status.toLowerCase())}${
-            t.hours_ago != null ? `, ${duration(t.hours_ago * 3600)} ago` : ""
+            t.hours_ago != null ? `, ${hoursAgo(t.hours_ago)}` : ""
           }`,
         x.standby && `asleep: reading from ${since(new Date(x.checked * 1000).toISOString())} ago`,
       ].filter(Boolean);
