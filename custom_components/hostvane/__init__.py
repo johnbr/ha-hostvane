@@ -34,7 +34,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 CARD_URL = "/hostvane/hostvane-card.js"
 
 
-async def async_setup(hass: HomeAssistant, config: ConfigType) -> None | bool:
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Serve the Lovelace card and register its websocket commands."""
     async_register_websocket(hass)
     # Both are always loaded in a real install; tests run without them.

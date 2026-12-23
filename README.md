@@ -4,7 +4,11 @@ A tiny Linux host-metrics agent and a Home Assistant integration to read it.
 
 The agent is one Rust binary that uses about 5 MB of RAM and almost no CPU. It reads `/proc` and `/sys` directly and serves a small JSON API over TLS 1.3. That TLS includes the X25519MLKEM768 post-quantum hybrid. Home Assistant polls the API, pinning the agent's certificate and authenticating with a token.
 
-> **Status:** early development. The agent API is at v1.
+It has two parts, and you need both: the **agent** on each Linux host you want to watch, and the **integration** in Home Assistant (2026.9 or later), which includes a dashboard card.
+
+1. [Install the integration](#install-the-integration) from HACS.
+2. [Install the agent](#install-the-agent) on each host.
+3. [Add the host](#add-the-host-to-home-assistant) by pasting the pairing string the agent prints.
 
 <p align="center">
   <img src="docs/images/card-default-light.png" alt="The hostvane card for a server, light theme" width="380">
@@ -65,6 +69,19 @@ AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once
 The agent reads every UPS that [NUT](https://networkupstools.org/) serves, by talking to `upsd` on `127.0.0.1:3493`. It uses NUT's own `LIST UPS` and `LIST VAR` commands, which need no login, so there's no password to configure and nothing it does can change a UPS. If nothing listens there, the host simply has no UPS. To read a UPS another machine serves, add that machine to `[ups] servers`.
 
 The agent checks every 10 seconds. When a UPS changes state, for example going onto battery or coming back to mains, it tells Home Assistant at once instead of waiting for the next poll. Each UPS gets a status sensor (on mains, on battery, battery low, not reporting), battery charge, runtime, load, power and input voltage, plus a problem sensor that's on while it is on battery or reports a fault: replace battery, overload, bypass, an alarm or a failed self-test. Output and battery voltage and input frequency are there too, off by default.
+
+## Install the integration
+
+### HACS
+
+1. Open HACS in Home Assistant and search for **hostvane**.
+2. Download it, then restart Home Assistant.
+
+If it doesn't show up in the search yet, add `https://github.com/johnbr/ha-hostvane` as a custom repository in HACS first (type **Integration**, if it asks).
+
+### Manual
+
+Copy `custom_components/hostvane` from the [latest release](https://github.com/johnbr/ha-hostvane/releases/latest)'s source into the `custom_components` folder of your Home Assistant configuration, then restart Home Assistant.
 
 ## Install the agent
 
@@ -143,14 +160,26 @@ The pairing string carries the API token, so treat it like a password.
 
 ## Add the host to Home Assistant
 
-1. Install the integration. In HACS, add this repository as a custom repository of type *Integration*, install **hostvane**, then restart Home Assistant.
-2. Go to **Settings → Devices & services → Add integration → hostvane**.
-3. Paste the pairing string.
+1. Go to **Settings → Devices & services → Add integration** and choose **hostvane**. A host that announces itself over mDNS is already listed there as discovered.
+2. Paste the pairing string from `sudo hostvane pair`.
 
 Each host becomes one device, named after its short hostname, so entity ids look like `sensor.myhost_cpu_usage`. What gets created:
 
-- **Enabled by default:** status (see below), CPU usage, CPU usage (peak) and iowait, 1- and 15-minute load, memory usage, swap usage (only when the host has swap), boot time, usage for each filesystem, receive and send rate for each interface, the CPU temperature, and the kernel release.
-- **Disabled by default:** everything else, such as per-state CPU, memory in bytes, free space, interface error and drop counters, and every other temperature.
+- **Enabled by default:**
+  - status (see below), boot time and kernel release;
+  - CPU usage, CPU peak, iowait, 15-minute load and CPU temperature;
+  - memory usage, swap usage and OOM kills;
+  - CPU, memory and I/O pressure;
+  - usage of each filesystem, health of each disk, and traffic for each interface;
+  - process count, blocked tasks, and the top process by CPU and by memory;
+  - each GPU's utilization, memory, temperature and power;
+  - each UPS's status, charge, runtime, load, power and input voltage;
+  - CPU and memory of each reported cgroup;
+  - corrected and uncorrected memory errors, on hardware that reports them;
+  - problem sensors for hung tasks, services, disk health, the clock and each UPS.
+- **Disabled by default:** the finer detail, such as 1- and 5-minute load, user, system and steal CPU, memory in bytes, free space, disk throughput and busy time, interface errors and drops, full-stall pressure, swap traffic, one sensor per service, and every other temperature.
+
+A host only gets entities for what it has: no GPU, UPS, swap or SMART data means no such sensors.
 
 Filesystems and interfaces that appear later get entities without a reload.
 
@@ -171,6 +200,14 @@ Home Assistant keeps one long-poll request open to each agent. The agent answers
 The poll interval defaults to 60 s, as Glances' did (each fast reading changes on nearly every poll, so the interval sets the recorder load) and can be set from 10 to 600 s in the integration's options. Rates are averaged over exactly one interval, so a reading is never a stale or partial average.
 
 If the agent's state directory is wiped, the token and certificate change, and Home Assistant asks you to pair again. If the host moves to a new address, use **Reconfigure** with a fresh pairing string.
+
+### Who can see what
+
+Like any entity state, a host's readings, including its process names and their users, are visible to every user who can log in to Home Assistant. Full command lines never are: even with `names = "full"`, they stay in the agent's own API.
+
+### Removing it
+
+Delete the host under **Settings → Devices & services → hostvane**, then remove the agent: `sudo apt purge hostvane`, `sudo dnf remove hostvane`, `sudo emerge --deselect app-admin/hostvane && sudo emerge --depclean app-admin/hostvane`, or `sudo ./install.sh --uninstall --purge`.
 
 ## The card
 
@@ -201,8 +238,8 @@ battery, an unsynchronised clock) always show at the top.
 | Show more, every fold closed | The process list, sortable by CPU or memory |
 |---|---|
 | <img src="docs/images/card-more-dark.png" alt="Show more: every section folded to its one-line summary" width="380"> | <img src="docs/images/card-processes-light.png" alt="The processes fold open to the top ten by CPU" width="380"> |
-| **Storage and disk activity open** | **GPU and temperatures open** |
-| <img src="docs/images/card-disks-light.png" alt="Storage per filesystem and disk activity per disk, with idle disks folded away" width="380"> | <img src="docs/images/card-gpu-dark.png" alt="An NVIDIA GPU with its own chart, and every temperature sensor" width="380"> |
+| **Disk health and the UPS open** | **GPU and temperatures open** |
+| <img src="docs/images/card-disks-light.png" alt="Each disk's SMART health, model, temperature and activity, and a UPS with its charge and load" width="380"> | <img src="docs/images/card-gpu-dark.png" alt="An NVIDIA GPU with its own chart, and every temperature sensor" width="380"> |
 
 The screenshots use real readings from two hosts, with host, user, mount and
 process names changed.
@@ -238,7 +275,7 @@ Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) list
 - `[services] watch`: which services to watch, if not the ones that start at boot.
 - `[smart]`: turn disk health off, change the OpenRC helper's interval, or leave disks out.
 - `[ups] servers`: NUT servers to read, as `host:port` (default the local one); `exclude` leaves a UPS out.
-- `[processes] names = "full"` to report full command lines. This is off by default, because command lines can carry passwords.
+- `[processes] names = "full"` to include full command lines in the agent's API. This is off by default, because command lines can carry passwords; Home Assistant never shows them.
 - `prometheus = true` to serve `/metrics`.
 
 Where avahi is installed, `install.sh` also announces the agent over mDNS as `_hostvane._tcp`. Home Assistant then offers the host for setup, and follows it to a new address if DHCP moves it. Pairing still needs the pairing string.
