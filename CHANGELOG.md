@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/johnbr/ha-hostvane/compare/v0.8.0...v0.8.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* never pass full command lines to the card, and accept plain-HTTP pairing only on loopback; README leads with HACS and matches today's entities and card ([#26](https://github.com/johnbr/ha-hostvane/issues/26)) ([da42e6d](https://github.com/johnbr/ha-hostvane/commit/da42e6d754311657f55e18ec9fa9b49f030838d9))
+
 ## [0.8.0](https://github.com/johnbr/ha-hostvane/compare/v0.7.0...v0.8.0) (2026-12-22)
 
 
