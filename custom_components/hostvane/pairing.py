@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from ipaddress import ip_address
 from urllib.parse import parse_qs, urlsplit
 
 _HEX = re.compile(r"^[0-9a-f]+$")
@@ -28,6 +29,16 @@ class Pairing:
     token: str
     # Hex SHA-256 of the agent's certificate, or None for plain HTTP.
     fingerprint: str | None
+
+
+def is_loopback(host: str) -> bool:
+    """Whether a host name or address stays on this machine."""
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def parse(text: str) -> Pairing:
@@ -54,6 +65,8 @@ def parse(text: str) -> Pairing:
         if len(fp) != 64 or not _HEX.match(fp):
             raise PairingError("bad_fingerprint")
         return Pairing(host, port, token, fp)
-    if not plain:
+    # Without a certificate the token would cross the network in the clear.
+    # The agent only offers that on loopback, so accept it nowhere else.
+    if not plain or not is_loopback(host):
         raise PairingError("bad_fingerprint")
     return Pairing(host, port, token, None)

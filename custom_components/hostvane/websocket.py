@@ -2,8 +2,9 @@
 
 The card reads one host's whole snapshot from here rather than from its
 entities, so it can show readings whose entities are disabled (and the
-process lists, which only live in attributes). Nothing is served that an
-authenticated user could not already read from the host's entities.
+process lists, which only live in attributes). Like entity states, this is
+readable by every logged-in user, so full command lines (the agent's
+`names = "full"`), which can carry passwords, are never passed on.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-import voluptuous as vol
+import probatio
 
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
@@ -24,6 +25,19 @@ from .const import DOMAIN
 from .coordinator import HostvaneCoordinator
 
 MAX_PROCESSES = 50
+# What the card shows of a process. An allowlist, so a field a newer agent
+# adds isn't handed to every user by default.
+PROCESS_FIELDS = (
+    "pid",
+    "name",
+    "user",
+    "state",
+    "cpu",
+    "memory",
+    "threads",
+    "via",
+    "count",
+)
 
 
 @callback
@@ -66,6 +80,28 @@ def _entities(hass: HomeAssistant, coordinator: HostvaneCoordinator) -> dict[str
     return out
 
 
+def _public(processes: Any) -> list[dict[str, Any]]:
+    """Processes with only the fields the card shows."""
+    return [
+        {k: p[k] for k in PROCESS_FIELDS if k in p}
+        for p in processes or []
+        if isinstance(p, dict)
+    ]
+
+
+def _metrics(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The readings, with their process lists cut to the public fields."""
+    procs = (data or {}).get("processes")
+    if not isinstance(procs, dict):
+        return data
+    return {
+        **data,
+        "processes": {
+            k: _public(v) if k.startswith("top_") else v for k, v in procs.items()
+        },
+    }
+
+
 def _snapshot(hass: HomeAssistant, coordinator: HostvaneCoordinator) -> dict[str, Any]:
     info = coordinator.info
     return {
@@ -87,19 +123,19 @@ def _snapshot(hass: HomeAssistant, coordinator: HostvaneCoordinator) -> dict[str
                 "pressure_status",
             )
         },
-        "metrics": coordinator.data,
+        "metrics": _metrics(coordinator.data),
         "entities": _entities(hass, coordinator),
     }
 
 
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "hostvane/subscribe",
-        vol.Required("device_id"): str,
+        probatio.Required("type"): "hostvane/subscribe",
+        probatio.Required("device_id"): str,
         # Hours of fine-step history to send first; later events carry
         # only the points that are new since the one before.
-        vol.Optional("hours", default=0): vol.All(
-            vol.Coerce(float), vol.Range(min=0, max=24)
+        probatio.Optional("hours", default=0): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=0, max=24)
         ),
     }
 )
@@ -133,11 +169,11 @@ async def ws_subscribe(
 
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "hostvane/processes",
-        vol.Required("device_id"): str,
-        vol.Optional("sort", default="cpu"): vol.In(["cpu", "memory"]),
-        vol.Optional("limit", default=10): vol.All(
-            int, vol.Range(min=1, max=MAX_PROCESSES)
+        probatio.Required("type"): "hostvane/processes",
+        probatio.Required("device_id"): str,
+        probatio.Optional("sort", default="cpu"): probatio.In(["cpu", "memory"]),
+        probatio.Optional("limit", default=10): probatio.All(
+            int, probatio.Range(min=1, max=MAX_PROCESSES)
         ),
     }
 )
@@ -162,6 +198,6 @@ async def ws_processes(
         msg["id"],
         {
             "age": result.get("age"),
-            "processes": result.get("processes") or [],
+            "processes": _public(result.get("processes")),
         },
     )

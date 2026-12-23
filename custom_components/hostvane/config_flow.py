@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from ipaddress import ip_address
 from typing import Any
 
 import probatio
@@ -42,7 +41,7 @@ from .const import (
     MIN_SCAN_INTERVAL,
 )
 from .coordinator import short_name
-from .pairing import PairingError, parse
+from .pairing import PairingError, is_loopback, parse
 
 CONF_PAIRING = "pairing"
 
@@ -131,7 +130,9 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
         # A paired host that moved: follow it, unless it was paired over
         # loopback (HA on the same machine), which outlives any address.
         for entry in self._async_current_entries(include_ignore=False):
-            if entry.unique_id == host_id and _is_loopback(entry.data.get(CONF_HOST)):
+            if entry.unique_id == host_id and is_loopback(
+                str(entry.data.get(CONF_HOST))
+            ):
                 return self.async_abort(reason="already_configured")
         entry = self.hass.config_entries.async_entry_for_domain_unique_id(
             DOMAIN, host_id
@@ -142,7 +143,7 @@ class HostvaneConfigFlow(ConfigFlow, domain=DOMAIN):
             and (entry.data.get(CONF_HOST), entry.data.get(CONF_PORT))
             != (str(ipv4), discovery_info.port)
         ):
-            _LOGGER.warning(
+            _LOGGER.info(
                 "%s moved: %s:%s -> %s:%s (addresses announced: %s)",
                 entry.title,
                 entry.data.get(CONF_HOST),
@@ -269,12 +270,3 @@ class HostvaneOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
-
-
-def _is_loopback(host: Any) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ip_address(str(host).strip("[]")).is_loopback
-    except ValueError:
-        return False

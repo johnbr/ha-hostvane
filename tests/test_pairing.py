@@ -33,6 +33,9 @@ def test_parse_plain_loopback() -> None:
         (f"hostvane://norm:9640?token=xyz&fp=sha256:{FP}", "bad_token"),
         (f"hostvane://norm:9640?fp=sha256:{FP}", "bad_token"),
         (f"hostvane://norm:9640?token={TOKEN}", "bad_fingerprint"),
+        # Plain HTTP is for loopback only.
+        (f"hostvane://192.168.1.20:9640?token={TOKEN}&tls=0", "bad_fingerprint"),
+        (f"hostvane://norm:9640?token={TOKEN}&tls=0", "bad_fingerprint"),
         (f"hostvane://norm:9640?token={TOKEN}&fp=sha256:abcd", "bad_fingerprint"),
     ],
 )

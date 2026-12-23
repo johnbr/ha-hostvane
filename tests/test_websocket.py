@@ -60,6 +60,30 @@ async def test_subscribe_sends_snapshots(
     assert (await ws.receive_json())["event"]["metrics"]["cpu"]["usage"] == 50.0
 
 
+async def test_subscribe_hides_command_lines(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+) -> None:
+    """Full command lines can hold passwords; every user can subscribe."""
+    data = copy.deepcopy(METRICS)
+    lead = {"pid": 7, "name": "ffmpeg", "user": "cam", "cpu": 9.0, "memory": 1}
+    data["processes"] = {
+        "total": 1,
+        "top_cpu": [{**lead, "command": "ffmpeg rtsp://u:secret@cam"}],
+        "top_memory": [],
+    }
+    agent.metrics.side_effect = lambda *_: copy.deepcopy(data)
+    device_id = await _setup(hass, entry)
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "hostvane/subscribe", "device_id": device_id})
+    assert (await ws.receive_json())["success"]
+    procs = (await ws.receive_json())["event"]["metrics"]["processes"]
+    assert procs["total"] == 1
+    assert procs["top_cpu"] == [lead]
+
+
 async def test_subscribe_unknown_device(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,
@@ -84,11 +108,13 @@ async def test_processes(
     """The top list comes from the agent, sorted and limited as asked."""
     device_id = await _setup(hass, entry)
     procs = [{"pid": 1, "name": "init", "cpu": 0.1, "memory": 1}]
+    # names = "full": the command line must not reach the browser.
+    raw = [{**procs[0], "command": "init --password=hunter2"}]
     agent.processes.return_value = {
         "age": 3.0,
         "cpu_window": 30,
         "hung": [],
-        "processes": procs,
+        "processes": raw,
     }
     ws = await hass_ws_client(hass)
     await ws.send_json(
