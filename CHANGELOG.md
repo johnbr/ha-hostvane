@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/johnbr/ha-hostvane/compare/v0.11.0...v0.12.0) (2026-12-30)
+
+
+### Features
+
+* **card:** the package line opens by itself while packages are being installed, and closes after ([#38](https://github.com/johnbr/ha-hostvane/issues/38)) ([d898d8c](https://github.com/johnbr/ha-hostvane/commit/d898d8c88fb706a14484c26489219d0b6eaf0cc7))
+
 ## [0.11.0](https://github.com/johnbr/ha-hostvane/compare/v0.10.0...v0.11.0) (2026-12-30)
 
 
