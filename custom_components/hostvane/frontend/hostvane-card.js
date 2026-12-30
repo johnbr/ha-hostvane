@@ -33,9 +33,10 @@ const SECTIONS = {
   system: "System",
 };
 const EXTRAS = Object.keys(SECTIONS).filter((s) => !BASIC.includes(s));
-// Sections that fold (all but the CPU and memory tiles), and the ones open
-// until this browser has chosen otherwise.
-const FOLDS = Object.keys(SECTIONS).filter((s) => s !== "cpu" && s !== "memory");
+// Sections whose folds stay as they are left (CPU and memory are tiles, and
+// package installs open and close with the run: see _isOpen), and the ones
+// open until this browser has chosen otherwise.
+const FOLDS = Object.keys(SECTIONS).filter((s) => !["cpu", "memory", "packages"].includes(s));
 const DEFAULT_OPEN = ["network"];
 
 // Live: how much the charts show, how long it runs before turning itself off,
@@ -453,6 +454,7 @@ class HostvaneCard extends HTMLElement {
       }
       this._open = null;
     }
+    if (prev && prev.device_id !== config.device_id) this._pkgTap = null;
     if (prev && (prev.device_id !== config.device_id || prev.hours_to_show !== this._config.hours_to_show)) {
       this._unsubscribe();
       this._stopLive();
@@ -538,6 +540,8 @@ class HostvaneCard extends HTMLElement {
 
   _onSnapshot(snap) {
     this._lastEvent = Date.now();
+    // A tap on the package line lasts until the run starts or ends.
+    if (!!this._snap?.metrics?.packages?.active !== !!snap.metrics?.packages?.active) this._pkgTap = null;
     this._snap = snap;
     if (snap.state !== "online") this._stopLive();
     if (!this._series) this._loadHistory();
@@ -851,6 +855,8 @@ class HostvaneCard extends HTMLElement {
     } else if (action === "power") {
       // From the keyboard; a pointer has to hold it (_onHold).
       if (ev.detail === 0) this._askPower();
+    } else if (action === "fold" && arg === "packages") {
+      this._pkgTap = !this._isOpen(arg);
     } else if (action === "fold") {
       const open = this._folds();
       if (open.has(arg)) open.delete(arg);
@@ -887,6 +893,16 @@ class HostvaneCard extends HTMLElement {
     return this._open;
   }
 
+  /**
+   * Package installs open by themselves while the host is installing, and
+   * close after. A tap overrides that, but only for the run it was made in,
+   * so that closing one doesn't keep the next from opening.
+   */
+  _isOpen(key) {
+    if (key !== "packages") return this._folds().has(key);
+    return this._pkgTap ?? (this._snap?.state === "online" && !!this._snap.metrics?.packages?.active);
+  }
+
   _foldKey() {
     return `hostvane-card:${this._config.device_id}:open`;
   }
@@ -902,7 +918,7 @@ class HostvaneCard extends HTMLElement {
   _fold(key, parts) {
     if (!parts) return "";
     const [icon, title, summary, body] = parts;
-    const open = this._folds().has(key);
+    const open = this._isOpen(key);
     return `<section class="fold ${open ? "open" : ""}" data-key="${key}">
       <div class="fold-head" data-action="fold" data-arg="${key}" role="button" aria-expanded="${open}">
         <span class="label"><ha-icon icon="${icon}"></ha-icon>${title}</span>
@@ -1407,8 +1423,8 @@ class HostvaneCard extends HTMLElement {
   }
 
   /**
-   * What the package manager is installing. A line that is only there while
-   * it runs; idle, "Show more" has the last run.
+   * What the package manager is installing. Only there while it runs, and
+   * open by itself (_isOpen); idle, "Show more" has the last run.
    */
   _packages(m) {
     const p = m.packages;
