@@ -265,6 +265,7 @@ process names changed.
 | `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
 | `network_unit` | `bits` | `bits` or `bytes` per second. |
+| `power_switch` | none | A switch that suspends and wakes this host: see [Suspend and wake](#suspend-and-wake). |
 
 The card reads the host's live readings from the integration, so it shows
 readings whose entities are disabled. Its CPU, memory and network charts use
@@ -276,6 +277,30 @@ CPU, memory and network entities, so those must be enabled for it to appear.
 
 **Live**, beside the host's status, shows a reading every second for up to ten
 minutes: see [Live readings](#live-readings).
+
+### Suspend and wake
+
+With `power_switch` set, the card has a button near the top: **Suspend** while the host is up, **Wake** while it sleeps. A tap does nothing; press and hold it, then confirm. Without the option there is no button.
+
+hostvane only reads the host, so the switch is yours to provide. Turning it off must suspend the host, and turning it on must wake it, as Home Assistant's [Wake on LAN switch](https://www.home-assistant.io/integrations/wake_on_lan/) does with a `turn_off` action:
+
+```yaml
+switch:
+  - platform: wake_on_lan
+    name: my_host
+    mac: "00:11:22:33:44:55"
+    host: 192.0.2.10
+    turn_off:
+      action: shell_command.suspend_my_host
+```
+
+```yaml
+type: custom:hostvane-card
+device_id: 0123456789abcdef0123456789abcdef
+power_switch: switch.my_host
+```
+
+The button follows the host's [status](#status-asleep-is-not-dead), so it changes within a second of a suspend. When the host is stopped or offline, it goes by the switch's state.
 
 ## Configuration
 

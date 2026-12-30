@@ -43,6 +43,9 @@ const LIVE_SPAN = 300;
 const LIVE_MAX_MS = 10 * 60 * 1000;
 const LIVE_SILENT_MS = 20 * 1000;
 
+// How long the suspend / wake button must be held, as HA's own hold actions.
+const HOLD_MS = 500;
+
 const STATUS = {
   online: { label: "Online", color: "var(--success-color, #43a047)" },
   asleep: { label: "Asleep", color: "var(--hv-indigo, #5c6bc0)" },
@@ -384,6 +387,7 @@ class HostvaneCard extends HTMLElement {
             },
           },
         },
+        { name: "power_switch", selector: { entity: { domain: "switch" } } },
       ],
       computeLabel: (s) =>
         ({
@@ -395,7 +399,12 @@ class HostvaneCard extends HTMLElement {
           show_more: "“Show more” reveals the other sections",
           expanded: "Open at first (each browser then remembers its own taps)",
           network_unit: "Network rates in",
+          power_switch: "Suspend / wake switch (optional)",
         })[s.name],
+      computeHelper: (s) =>
+        s.name === "power_switch"
+          ? "Adds a button to suspend or wake the host. Turning this switch off must suspend it, and on must wake it."
+          : undefined,
     };
   }
 
@@ -409,6 +418,9 @@ class HostvaneCard extends HTMLElement {
   setConfig(config) {
     if (!config || !config.device_id) {
       throw new Error("Choose a hostvane host (device_id)");
+    }
+    if (config.power_switch && !/^switch\.\w+$/.test(config.power_switch)) {
+      throw new Error("power_switch must be a switch, like switch.my_host");
     }
     const prev = this._config;
     this._config = {
@@ -444,8 +456,11 @@ class HostvaneCard extends HTMLElement {
 
   set hass(hass) {
     const first = !this._hass;
+    const power = this._config?.power_switch;
+    const changed = power && this._hass?.states[power] !== hass.states[power];
     this._hass = hass;
     if (first) this._subscribe();
+    if (changed) this._render();
   }
 
   connectedCallback() {
@@ -823,6 +838,9 @@ class HostvaneCard extends HTMLElement {
       this._liveNote = null;
       if (this._live) this._stopLive();
       else this._startLive();
+    } else if (action === "power") {
+      // From the keyboard; a pointer has to hold it (_onHold).
+      if (ev.detail === 0) this._askPower();
     } else if (action === "fold") {
       const open = this._folds();
       if (open.has(arg)) open.delete(arg);
@@ -936,7 +954,9 @@ class HostvaneCard extends HTMLElement {
    * new reading, and a tap must land on what was under the finger. A release
    * can go missing (a context menu takes it), so not for longer than 2 s.
    */
-  _onPress() {
+  _onPress(ev) {
+    const power = ev.composedPath().find((n) => n.dataset?.action === "power");
+    if (power && ev.button === 0) this._onHold(ev, power);
     this._pressed = true;
     const done = () => {
       clearTimeout(limit);
@@ -953,6 +973,97 @@ class HostvaneCard extends HTMLElement {
     window.addEventListener("pointercancel", done, true);
   }
 
+  // ---------------------------------------------------------------- power
+
+  /**
+   * What the power button does now: null without a `power_switch`, or while
+   * the host is on its way somewhere. The host's own word decides; when it
+   * says nothing (stopped, offline) the switch's state does.
+   */
+  _power() {
+    const eid = this._config.power_switch;
+    const state = this._snap?.state;
+    if (!eid || !state || state === "rebooting") return null;
+    const sw = this._hass?.states[eid];
+    const up = state === "online" || (state !== "asleep" && sw?.state === "on");
+    return {
+      eid,
+      ready: !!sw && sw.state !== "unavailable",
+      service: up ? "turn_off" : "turn_on",
+      label: up ? "Suspend" : "Wake",
+      icon: up ? "mdi:power-sleep" : "mdi:power",
+    };
+  }
+
+  _powerButton() {
+    const p = this._power();
+    if (!p) return "";
+    const title = p.ready ? `Press and hold to ${p.label.toLowerCase()} this host` : `${p.eid} is not available`;
+    return `<button class="power ${this._holding ? "holding" : ""}" data-action="power" title="${esc(title)}"
+      ${p.ready ? "" : "disabled"}><ha-icon icon="${p.icon}"></ha-icon><span>${this._holdHint ? "Press and hold" : p.label}</span></button>`;
+  }
+
+  /**
+   * A tap does nothing but say so: suspending a machine somebody works on
+   * takes a hold, and then a confirmation. It acts on release, as HA's hold
+   * actions do, so the finger isn't still down when the dialog opens.
+   */
+  _onHold(ev, el) {
+    const start = performance.now();
+    const what = this._power()?.service;
+    this._holding = true;
+    el.classList.add("holding");
+    const end = (up) => {
+      if (up.pointerId !== ev.pointerId) return;
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      this._holding = false;
+      el.classList.remove("holding");
+      const r = el.getBoundingClientRect();
+      const inside = up.clientX >= r.left && up.clientX <= r.right && up.clientY >= r.top && up.clientY <= r.bottom;
+      if (up.type !== "pointerup" || !inside) return;
+      if (performance.now() - start < HOLD_MS) {
+        this._holdHint = true;
+        clearTimeout(this._hintTimer);
+        this._hintTimer = setTimeout(() => {
+          this._holdHint = false;
+          this._render();
+        }, 2000);
+        this._render();
+      } else if (this._power()?.service === what) {
+        // Unless the host changed state under the finger.
+        this._askPower();
+      }
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+  }
+
+  /** Hand it to HA, which asks first and reports a failure. */
+  _askPower() {
+    const p = this._power();
+    if (!p?.ready) return;
+    const name = this._config.name || this._snap.name || "this host";
+    const text = p.service === "turn_off" ? `Suspend ${name}? It sleeps until something wakes it.` : `Wake ${name}?`;
+    this.dispatchEvent(
+      new CustomEvent("hass-action", {
+        bubbles: true,
+        composed: true,
+        detail: {
+          action: "hold",
+          config: {
+            hold_action: {
+              action: "perform-action",
+              perform_action: `switch.${p.service}`,
+              target: { entity_id: p.eid },
+              confirmation: { text },
+            },
+          },
+        },
+      }),
+    );
+  }
+
   // ---------------------------------------------------------------- render
 
   _render() {
@@ -962,7 +1073,11 @@ class HostvaneCard extends HTMLElement {
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
       this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card></ha-card>`;
-      this.shadowRoot.addEventListener("pointerdown", () => this._onPress());
+      this.shadowRoot.addEventListener("pointerdown", (e) => this._onPress(e));
+      // A long press on a phone would open a menu instead.
+      this.shadowRoot.addEventListener("contextmenu", (e) => {
+        if (e.target.closest?.('[data-action="power"]')) e.preventDefault();
+      });
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
       this.shadowRoot.addEventListener("pointermove", (e) => this._onPointer(e));
       this.shadowRoot.addEventListener("pointerout", (e) => this._onLeave(e));
@@ -1053,9 +1168,9 @@ class HostvaneCard extends HTMLElement {
             ${stale ? "" : this._liveButton()}
             <span class="pill" style="--st:${st.color}" data-action="info" data-arg="status">${st.label}</span>
           </div>
-          <span class="up">${
+          <div class="pills">${this._powerButton()}<span class="up">${
             stale ? `for ${since(s.since)}` : live ? `last ${LIVE_SPAN / 60} min` : uptime ? `up ${duration(uptime)}` : ""
-          }</span>
+          }</span></div>
         </div>
       </div>
       ${this._liveNote ? `<div class="note"><ha-icon icon="mdi:pulse"></ha-icon> ${esc(this._liveNote)}</div>` : ""}
@@ -1618,6 +1733,18 @@ ha-icon { --mdc-icon-size: 18px; }
 .live.on i { opacity: 1; animation: hv-live 1.6s ease-in-out infinite; }
 @keyframes hv-live { 50% { opacity: .25; } }
 @media (prefers-reduced-motion: reduce) { .live.on i { animation: none; } }
+.power { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 11px;
+  font-weight: 600; letter-spacing: .3px; padding: 3px 9px 3px 7px; border: none; border-radius: 99px; cursor: pointer; white-space: nowrap;
+  color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 7%, transparent);
+  touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.power ha-icon { --mdc-icon-size: 14px; }
+.power > * { position: relative; }
+.power::before { content: ""; position: absolute; inset: 0; transform: scaleX(0); transform-origin: left;
+  background: color-mix(in srgb, var(--primary-color) 45%, transparent); }
+.power.holding::before { transform: none; transition: transform ${HOLD_MS}ms linear; }
+.power:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+.power:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.power:disabled { opacity: .45; cursor: default; }
 .up { font-size: 11px; color: var(--secondary-text-color); }
 .note { margin-top: 12px; padding: 8px 10px; border-radius: 10px; font-size: 13px; display: flex; gap: 8px; align-items: center;
   background: color-mix(in srgb, var(--secondary-text-color) 10%, transparent); color: var(--secondary-text-color); }
