@@ -36,7 +36,9 @@ if grep -n 'QA Notice' /tmp/emerge.log; then
     exit 1
 fi
 
-id hostvane | grep -q '(video)'
+ids=$(id hostvane)
+grep -q '(video)' <<<"$ids"
+grep -q '(portage)' <<<"$ids"
 grep -q 'HOSTVANE_BINARY:=/usr/bin/hostvane' /etc/init.d/hostvane
 grep -q 'HOSTVANE_BINARY:=/usr/bin/hostvane' /etc/init.d/hostvane-smart
 grep -q 'ExecStart=/usr/bin/hostvane smart' /usr/lib/systemd/system/hostvane-smart.service
@@ -45,6 +47,8 @@ grep -q 'ExecStart=/usr/bin/hostvane run' /usr/lib/systemd/system/hostvane.servi
 test -f /etc/hostvane/hostvane.toml
 
 bash "$HERE/smoke.sh" /usr/bin/hostvane
+# A real emerge, seen from the API: emerge.log is for the portage group only.
+bash "$HERE/packages.sh" /usr/bin/hostvane portage emerge --oneshot --quiet-build sys-apps/which app-arch/gzip
 # Its output carries the throwaway token: keep it out of the public log.
 emerge --config app-admin/hostvane >/dev/null
 emerge --unmerge app-admin/hostvane

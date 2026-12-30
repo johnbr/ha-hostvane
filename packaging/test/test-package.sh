@@ -36,6 +36,13 @@ test "$(stat -c %U:%a /var/lib/hostvane)" = hostvane:700
 
 sh "$HERE/smoke.sh" /usr/bin/hostvane
 
+# A real run of this distribution's package manager, seen from the API.
+if command -v dpkg >/dev/null 2>&1; then
+    sh "$HERE/packages.sh" /usr/bin/hostvane apt apt-get install -y git gcc vim
+else
+    sh "$HERE/packages.sh" /usr/bin/hostvane dnf dnf install -y git gcc-c++ vim-enhanced
+fi
+
 if command -v dpkg >/dev/null 2>&1; then
     dpkg --purge hostvane
     if id hostvane; then

@@ -388,3 +388,61 @@ async def test_no_ups_entities_without_nut(
 ) -> None:
     await _setup(hass, entry, agent, {"metrics": _metrics()})
     assert not [e for e in hass.states.async_entity_ids() if "_problem" in e]
+
+
+PACKAGES: dict[str, Any] = {
+    "manager": "portage",
+    "active": True,
+    "phase": "Compiling/Merging",
+    "started": 1798650000.0,
+    "total": 18,
+    "done": 13,
+    "current": [{"n": 14, "name": "llvm-23.1.3", "phase": "Compiling/Merging"}],
+    "remaining": {"count": 4, "seconds": 900.0, "unknown": 1},
+    "eta": 4000.0,
+    "last": None,
+}
+
+
+async def test_installing_packages(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """On while a run is under way, with its progress; gone if unreadable."""
+    data = {**copy.deepcopy(METRICS), "packages": copy.deepcopy(PACKAGES)}
+    agent.metrics.side_effect = lambda window: copy.deepcopy(data)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def poll() -> Any:
+        freezer.tick(timedelta(seconds=DEFAULT_SCAN_INTERVAL))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        return hass.states.get("binary_sensor.norm_installing_packages")
+
+    state = hass.states.get("binary_sensor.norm_installing_packages")
+    assert state.state == "on"
+    assert state.attributes["manager"] == "portage"
+    assert (state.attributes["done"], state.attributes["total"]) == (13, 18)
+    assert state.attributes["current"] == ["llvm-23.1.3"]
+
+    data["packages"] = {"manager": "portage", "active": False, "current": []}
+    assert (await poll()).state == "off"
+    data["packages"]["error"] = "add the agent's user to the portage group"
+    assert (await poll()).state == "unavailable"
+
+
+async def test_no_package_sensor_without_a_readable_log(
+    hass: HomeAssistant, agent: AsyncMock, entry: MockConfigEntry
+) -> None:
+    """Older agents, hosts with no package manager and denied logs have none."""
+    data = {**METRICS, "packages": {"manager": "portage", "error": "denied"}}
+    agent.metrics.side_effect = lambda window: copy.deepcopy(data)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.norm_installing_packages") is None
+    assert hass.states.get("sensor.norm_cpu_usage").state == "12.5"

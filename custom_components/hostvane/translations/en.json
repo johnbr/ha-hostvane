@@ -408,6 +408,23 @@
             "name": "Problems"
           }
         }
+      },
+      "installing_packages": {
+        "name": "Installing packages",
+        "state_attributes": {
+          "manager": {
+            "name": "Package manager"
+          },
+          "done": {
+            "name": "Done"
+          },
+          "total": {
+            "name": "Total"
+          },
+          "current": {
+            "name": "Current"
+          }
+        }
       }
     }
   },

@@ -213,6 +213,12 @@
         "state": {
           "off": "mdi:power-plug"
         }
+      },
+      "installing_packages": {
+        "default": "mdi:package-variant-closed",
+        "state": {
+          "on": "mdi:package-down"
+        }
       }
     }
   }

@@ -60,6 +60,22 @@ An aborted self-test is not a failure: suspending or rebooting a host aborts one
 
 In Home Assistant each disk gets a health sensor, and the host a **Disk health** problem sensor that turns on when any disk warns or fails. Disk temperatures are sensors too, off by default. Without smartmontools there are simply no SMART readings.
 
+### Package installs
+
+The agent reports what portage, apt or dnf is installing right now, and when the last run ended. It reads the logs they write anyway: it runs nothing, takes no lock, and never reports a command line. An idle host costs a look at two or three files' sizes every 2 seconds.
+
+| | Progress | Time left | Read from |
+|---|---|---|---|
+| **portage** | Package n of m, its phase and how long it has been building | From how long each package took last time | `/var/log/emerge.log` and portage's resume list |
+| **apt** | Package n of m while unpacking, then while configuring | – | `/var/log/apt/history.log`, `/var/log/dpkg.log` |
+| **dnf** | Package n of m, after the downloads | – | `/var/log/dnf5.log`, or `dnf.log` and `dnf.rpm.log` |
+
+A bare `dpkg -i` or `rpm -U` isn't reported, and dnf4 (Red Hat 9 and older) only when its messages are in English.
+
+**On Gentoo, the agent joins the `portage` group**, because only that group may read `emerge.log`. `install.sh` and the Gentoo package both see to it. That group can also write to portage's build directory (`/var/tmp/portage`) and ccache, so somebody who took over the agent could tamper with a build that root installs. The systemd service makes both read-only for the agent; OpenRC has no such protection. To leave it out, set `enabled = false` under `[packages]` in `hostvane.toml` before running `install.sh`, or `ACCT_USER_HOSTVANE_GROUPS="hostvane video"` in `make.conf` for the Gentoo package.
+
+In Home Assistant this is an **Installing packages** binary sensor, with the progress in its attributes, and a line on [the card](#the-card).
+
 ### GPUs
 
 AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once a minute by default. Loading NVML into the agent would cost about 22 MB of memory that is never given back, and each `nvidia-smi` run takes about 15 ms of CPU. The agent's user needs the group that owns `/dev/nvidiactl`, usually `video`; `install.sh` adds it. If `nvidia-smi` hangs in a wedged driver, the agent keeps the stuck process and starts no others until it exits.
@@ -176,7 +192,8 @@ Each host becomes one device, named after its short hostname, so entity ids look
   - each UPS's status, charge, runtime, load, power and input voltage;
   - CPU and memory of each reported cgroup;
   - corrected and uncorrected memory errors, on hardware that reports them;
-  - problem sensors for hung tasks, services, disk health, the clock and each UPS.
+  - problem sensors for hung tasks, services, disk health, the clock and each UPS;
+  - whether [packages are being installed](#package-installs).
 - **Disabled by default:** the finer detail, such as 1- and 5-minute load, user, system and steal CPU, memory in bytes, free space, disk throughput and busy time, interface errors and drops, full-stall pressure, swap traffic, one sensor per service, and every other temperature.
 
 A host only gets entities for what it has: no GPU, UPS, swap or SMART data means no such sensors.
@@ -241,7 +258,10 @@ disk's SMART health, model, temperature, age, wear, last self-test and
 activity, with any other block devices (md, dm) below; idle ones fold away. The
 UPS fold, on a host with one, shows whether it is on mains or battery with its
 charge, runtime and load, and opens to charge and load bars, power, voltages
-and the last self-test. Each browser remembers which folds it left open, per host. Problems (hung
+and the last self-test. With `packages` among
+the card's `sections`, a line with the package manager's progress appears while
+it runs, and only then; without it, that line is under **Show more**, which
+also has the last run. Each browser remembers which folds it left open, per host. Problems (hung
 tasks, failed services, a failing disk, a UPS on battery or needing a new
 battery, an unsynchronised clock) always show at the top.
 
@@ -260,7 +280,7 @@ process names changed.
 | `name` | the entry's title | |
 | `hours_to_show` | `6` | Chart history, 1-168 hours. |
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
-| `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `disks`, `ups`, `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
+| `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `packages`, `disks`, `ups`, `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
 | `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
 | `network` | the first interface | Which interface to chart. |
@@ -313,6 +333,7 @@ Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) list
 - `[services] watch`: which services to watch, if not the ones that start at boot.
 - `[smart]`: turn disk health off, change the OpenRC helper's interval, or leave disks out.
 - `[ups] servers`: NUT servers to read, as `host:port` (default the local one); `exclude` leaves a UPS out.
+- `[packages] enabled = false`: no [package installs](#package-installs), and no `portage` group.
 - `[processes] names = "full"` to include full command lines in the agent's API. This is off by default, because command lines can carry passwords; Home Assistant never shows them.
 - `prometheus = true` to serve `/metrics`.
 
@@ -331,7 +352,7 @@ All responses are JSON. Every route except `/v1/health` needs an `Authorization:
 | `GET /v1/history?since=T` | The 10-second points newer than `T` (at most a day), as columns: `t`, `cpu`, `iowait`, `memory` (percent) and per-interface `rx`/`tx` (bytes/s); `null` where a reading was missing |
 | `GET /v1/processes?sort=cpu\|memory&state=D&limit=50` | The last process scan: every process (or those in one state), plus the hung tasks |
 | `GET /metrics` | Prometheus text format, when `prometheus = true` |
-| `GET /v1/events?instance=I&since=N&timeout=55` | Long-poll. Answers as soon as there is an event newer than `since`, or after `timeout` seconds (at most 120). Events are `started`, `stopping` (with `reason`: `reboot`, `shutdown` or `service`), `suspend`, `resume` (with `slept`) and `hung_task` (with the task in `reason`). A missing or old `instance` means the agent restarted since: the answer is marked `reset` and carries every event it still holds. `suspending` is true between a suspend announcement and the actual sleep. |
+| `GET /v1/events?instance=I&since=N&timeout=55` | Long-poll. Answers as soon as there is an event newer than `since`, or after `timeout` seconds (at most 120). Events are `started`, `stopping` (with `reason`: `reboot`, `shutdown` or `service`), `suspend`, `resume` (with `slept`), `hung_task` (with the task in `reason`), `ups` (with the change) and `packages` (a package run started, moved on or ended). A missing or old `instance` means the agent restarted since: the answer is marked `reset` and carries every event it still holds. `suspending` is true between a suspend announcement and the actual sleep. |
 
 ```sh
 curl --cacert /var/lib/hostvane/cert.pem -H "Authorization: Bearer $(sudo cat /var/lib/hostvane/token)" \

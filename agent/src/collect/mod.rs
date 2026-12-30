@@ -23,6 +23,7 @@ pub mod history;
 pub mod hwmon;
 pub mod mem;
 pub mod net;
+pub mod packages;
 pub mod procs;
 pub mod psi;
 pub mod services;
@@ -119,6 +120,12 @@ pub struct GpuState {
     pub updated_mono: Option<f64>,
 }
 
+#[derive(Debug, Default)]
+pub struct PackageState {
+    pub report: Option<packages::Report>,
+    pub updated_mono: Option<f64>,
+}
+
 /// Facts that don't change while the agent runs.
 #[derive(Clone, Debug, Serialize)]
 pub struct Identity {
@@ -153,6 +160,7 @@ pub struct Shared {
     procs: Mutex<procs::Snapshot>,
     gpu: Mutex<GpuState>,
     ups: Mutex<UpsState>,
+    packages: Mutex<PackageState>,
 }
 
 /// A poisoned lock only means a collector panicked mid-update; the data is
@@ -181,6 +189,7 @@ impl Shared {
             procs: Mutex::default(),
             gpu: Mutex::default(),
             ups: Mutex::default(),
+            packages: Mutex::default(),
         }
     }
 
@@ -198,6 +207,10 @@ impl Shared {
 
     pub fn set_ups(&self, s: UpsState) {
         *lock(&self.ups) = s;
+    }
+
+    pub fn set_packages(&self, report: Option<packages::Report>) {
+        *lock(&self.packages) = PackageState { report, updated_mono: Some(monotonic()) };
     }
 
     fn ring_capacity(&self) -> usize {
@@ -527,6 +540,19 @@ pub fn ups_loop(shared: Arc<Shared>, _root: Root, cfg: Arc<Config>, stop: &'stat
     }
 }
 
+/// The package manager's logs on their own thread: a big one takes a moment
+/// to read. A run that starts, moves on or ends is a `packages` event.
+pub fn package_loop(shared: Arc<Shared>, root: Root, _cfg: Arc<Config>, stop: &'static AtomicBool) {
+    let mut c = packages::PackageCollector::new(root);
+    while !stop.load(Ordering::Relaxed) {
+        shared.set_packages(c.collect());
+        if let Some(what) = c.news() {
+            shared.events.push("packages", Some(what));
+        }
+        std::thread::sleep(Duration::from_secs_f64(packages::INTERVAL));
+    }
+}
+
 // ---------------------------------------------------------------- responses
 
 #[derive(Debug, Serialize)]
@@ -570,6 +596,7 @@ pub struct Collectors {
     pub ups_age: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ups_error: Option<String>,
+    pub packages_age: Option<f64>,
 }
 
 /// This run of the agent: `instance` changes on every start, so a client can
@@ -614,6 +641,8 @@ pub struct Metrics {
     pub ups: Vec<ups::Ups>,
     /// Disk health, when `hostvane smart` has run (it needs root).
     pub smart: Option<smart::SmartReport>,
+    /// What the package manager is doing; `null` without one we know.
+    pub packages: Option<packages::Report>,
     pub clock: Option<system::Clock>,
     pub kernel: system::KernelCounters,
     pub uptime: Uptime,
@@ -759,6 +788,10 @@ impl Shared {
             let u = lock(&self.ups);
             (u.upses.clone(), u.updated_mono.map(|t| round(now - t, 1)), u.error.clone())
         };
+        let (packages, packages_age) = {
+            let p = lock(&self.packages);
+            (p.report.clone().map(|r| r.at(wall())), p.updated_mono.map(|t| round(now - t, 1)))
+        };
         Metrics {
             api: API_VERSION,
             host_id: self.identity.host_id.clone(),
@@ -783,6 +816,7 @@ impl Shared {
             gpus,
             ups: upses,
             smart,
+            packages,
             clock,
             kernel,
             uptime: Uptime { boot_time: self.identity.boot_time, seconds: round(boottime(), 0) },
@@ -797,6 +831,7 @@ impl Shared {
                 gpu_error,
                 ups_age,
                 ups_error,
+                packages_age,
             },
             history: None,
         }
@@ -908,6 +943,9 @@ impl Shared {
             .collect();
         if !ups.is_empty() {
             capabilities.push("ups");
+        }
+        if lock(&self.packages).report.is_some() {
+            capabilities.push("packages");
         }
         if self.prometheus {
             capabilities.push("prometheus");
