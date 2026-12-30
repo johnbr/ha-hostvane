@@ -44,6 +44,7 @@ PROCESS_FIELDS = (
 def async_register(hass: HomeAssistant) -> None:
     """Register the card's commands."""
     websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_realtime)
     websocket_api.async_register_command(hass, ws_processes)
 
 
@@ -165,6 +166,36 @@ async def ws_subscribe(
     connection.subscriptions[msg["id"]] = coordinator.async_add_listener(forward)
     connection.send_result(msg["id"])
     forward()
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): "hostvane/realtime",
+        probatio.Required("device_id"): str,
+    }
+)
+@callback
+def ws_realtime(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Send the fast readings every second until unsubscribed.
+
+    Only to this connection: entities and the recorder never see them. Any
+    user may ask; however many do, the host is polled by one loop.
+    """
+    coordinator = _coordinator(hass, msg["device_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "no loaded hostvane host")
+        return
+
+    @callback
+    def forward(reading: dict[str, Any] | None) -> None:
+        # None: the entry is unloading, and this feed with it.
+        connection.send_event(msg["id"], reading or {"ended": True})
+
+    # Confirmed first: the feed starts at once, and may have a reading already.
+    connection.send_result(msg["id"])
+    connection.subscriptions[msg["id"]] = coordinator.realtime.async_subscribe(forward)
 
 
 @websocket_api.websocket_command(

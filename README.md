@@ -201,6 +201,16 @@ The poll interval defaults to 60 s, as Glances' did (each fast reading changes o
 
 If the agent's state directory is wiped, the token and certificate change, and Home Assistant asks you to pair again. If the host moves to a new address, use **Reconfigure** with a fresh pairing string.
 
+### Live readings
+
+The card's **Live** button shows CPU, load, memory, network, disk, pressure and cgroup readings every second, with the last five minutes in its charts. Everything else (processes, temperatures, filesystems, GPUs, the UPS) keeps its own pace.
+
+- **Nothing is recorded.** Live readings go only to the cards that asked. Entities, their averages and the recorder carry on at the poll interval as if nobody were watching.
+- **It ends by itself:** after ten minutes, when the page is hidden, or when the host stops answering. It isn't remembered across page loads.
+- **It costs the host little.** The agent samples every second instead of every five, only while somebody watches: about 0.2% of one core on an Intel N100. However many cards are live, each host is asked once a second.
+
+An agent from before this feature can't sample faster on request. Its live readings come every 5 seconds, and the button says so.
+
 ### Who can see what
 
 Like any entity state, a host's readings, including its process names and their users, are visible to every user who can log in to Home Assistant. Full command lines never are: even with `names = "full"`, they stay in the agent's own API.
@@ -264,6 +274,9 @@ they cost no database rows. Anything older (a longer `hours_to_show`, or the
 time before the agent was installed) comes from the recorder history of the
 CPU, memory and network entities, so those must be enabled for it to appear.
 
+**Live**, beside the host's status, shows a reading every second for up to ten
+minutes: see [Live readings](#live-readings).
+
 ## Configuration
 
 Every setting is optional. [`contrib/hostvane.toml`](contrib/hostvane.toml) lists them all with their defaults. The usual ones are:
@@ -289,6 +302,7 @@ All responses are JSON. Every route except `/v1/health` needs an `Authorization:
 | `GET /v1/health` | `{"status":"ok","api":1}`: nothing about the host |
 | `GET /v1/info` | Identity (hostname, OS, kernel, hardware, boot id) and the inventory of filesystems, interfaces and temperature sensors |
 | `GET /v1/metrics?window=30&history_since=T` | Every reading. Rates are averaged over `window` seconds (5–900). With `history_since` (a Unix time; `0` for all), also `history`: the 10-second points newer than `T`, as for `/v1/history` |
+| `GET /v1/metrics?live=1` | The same, with the rates of the last second (`window` is ignored) and `"live": true`. It answers with the agent's next sample, so asking again straight away gives every sample once. Each request keeps the agent sampling every second for the next 10 s |
 | `GET /v1/history?since=T` | The 10-second points newer than `T` (at most a day), as columns: `t`, `cpu`, `iowait`, `memory` (percent) and per-interface `rx`/`tx` (bytes/s); `null` where a reading was missing |
 | `GET /v1/processes?sort=cpu\|memory&state=D&limit=50` | The last process scan: every process (or those in one state), plus the hung tasks |
 | `GET /metrics` | Prometheus text format, when `prometheus = true` |

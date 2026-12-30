@@ -8,6 +8,11 @@
 //! The fast thread keeps a ring of raw counter samples, so any request can
 //! ask for rates over its own window (`?window=30`) and get an exact average
 //! over that span, whoever else is polling.
+//!
+//! While a client asks for live readings (`?live=1`) the fast thread samples
+//! every second. The extra samples go to a short buffer of their own, never
+//! to the ring, so every other request's averages and the history are the
+//! same whether or not somebody is watching.
 
 pub mod cgroup;
 pub mod cpu;
@@ -28,7 +33,7 @@ pub mod vmstat;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -41,6 +46,17 @@ use crate::util::{Root, boottime, monotonic, round, wall};
 pub const API_VERSION: u32 = 1;
 /// Longest window a request may ask for, seconds.
 pub const MAX_WINDOW: f64 = 900.0;
+/// Seconds between samples while a client is live.
+const LIVE_STEP: f64 = 1.0;
+/// How long one live request keeps the fast sampling going. Each renews it,
+/// so a client that goes away costs nothing after this.
+const LIVE_LEASE: Duration = Duration::from_secs(10);
+/// Longest a live request waits for the next sample: only a stalled sampler
+/// takes this long, and the answer then says so in `collectors.fast_age`.
+const LIVE_WAIT: Duration = Duration::from_secs(3);
+/// Samples kept for live rates: the newest, and enough before it to find one
+/// a step older.
+const LIVE_KEEP: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct FastSample {
@@ -58,11 +74,23 @@ pub struct FastSample {
 #[derive(Debug, Default)]
 pub struct FastState {
     pub ring: VecDeque<FastSample>,
+    /// The newest few samples, those between two of the ring's included.
+    live: VecDeque<FastSample>,
+    /// Sample every `LIVE_STEP` until then.
+    live_until: Option<Instant>,
+    /// Samples taken so far: how a live request knows a new one from the last.
+    taken: u64,
     pub load: Option<mem::LoadAvg>,
     pub mem: Option<mem::MemInfo>,
     pub suspends: u32,
     pub last_resume: Option<f64>,
     pub history: history::History,
+}
+
+impl FastState {
+    fn is_live(&self, now: Instant) -> bool {
+        self.live_until.is_some_and(|t| t > now)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -119,6 +147,8 @@ pub struct Shared {
     pub processes_enabled: bool,
     pub prometheus: bool,
     fast: Mutex<FastState>,
+    /// With `fast`: a sample was taken, or a client went live.
+    fast_cv: Condvar,
     slow: Mutex<SlowState>,
     procs: Mutex<procs::Snapshot>,
     gpu: Mutex<GpuState>,
@@ -146,6 +176,7 @@ impl Shared {
             processes_enabled: false,
             prometheus: false,
             fast: Mutex::new(FastState { history: history::History::new(interval), ..Default::default() }),
+            fast_cv: Condvar::new(),
             slow: Mutex::default(),
             procs: Mutex::default(),
             gpu: Mutex::default(),
@@ -172,6 +203,33 @@ impl Shared {
     fn ring_capacity(&self) -> usize {
         (MAX_WINDOW / self.interval).ceil() as usize + 2
     }
+
+    /// Sleep until the ring's next sample is due at `next`, or until the next
+    /// live one if that is sooner. A client going live ends the wait at once.
+    fn wait_for_tick(&self, next: Instant) {
+        let mut st = lock(&self.fast);
+        let start = Instant::now();
+        let was_live = st.is_live(start);
+        let due = if was_live { live_due(start, next) } else { next };
+        loop {
+            let now = Instant::now();
+            if now >= due || (!was_live && st.is_live(now)) {
+                return;
+            }
+            st = self.fast_cv.wait_timeout(st, due - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+/// When to take the next live sample: on whole steps before `next`, so the
+/// ring's own sample is one of them and no two are much under a step apart.
+fn live_due(now: Instant, next: Instant) -> Instant {
+    let left = next.saturating_duration_since(now).as_secs_f64();
+    let mut steps = ((left / LIVE_STEP).ceil() - 1.0).max(0.0);
+    if steps > 0.0 && left - steps * LIVE_STEP < LIVE_STEP / 2.0 {
+        steps -= 1.0;
+    }
+    next.checked_sub(Duration::from_secs_f64(steps * LIVE_STEP)).unwrap_or(next)
 }
 
 /// Reads the cheap counters. Buffers are reused between ticks.
@@ -274,25 +332,34 @@ pub enum Tick {
     Resumed(f64),
 }
 
-/// Record a sample. A gap on CLOCK_BOOTTIME that CLOCK_MONOTONIC doesn't
-/// share means the machine slept in between: every rate window that would
-/// span the sleep is discarded.
+/// Record one of the ring's samples, `interval` after the last.
 pub fn record(shared: &Shared, sample: FastSample, load: Option<mem::LoadAvg>, meminfo: Option<mem::MemInfo>) -> Tick {
+    store(shared, sample, load, meminfo, true)
+}
+
+/// Keep a sample; one between two of the ring's (`regular` false) is only for
+/// live requests. A gap on CLOCK_BOOTTIME that CLOCK_MONOTONIC doesn't share
+/// means the machine slept in between: every rate window that would span the
+/// sleep is discarded.
+fn store(
+    shared: &Shared,
+    sample: FastSample,
+    load: Option<mem::LoadAvg>,
+    meminfo: Option<mem::MemInfo>,
+    regular: bool,
+) -> Tick {
     let cap = shared.ring_capacity();
     let mut st = lock(&shared.fast);
     let mut tick = Tick::Normal;
-    if let Some(prev) = st.ring.back() {
+    if let Some(prev) = st.live.back() {
         let slept = (sample.boot - prev.boot) - (sample.mono - prev.mono);
         if slept > shared.interval.max(2.0) {
             st.ring.clear();
+            st.live.clear();
             st.suspends += 1;
             st.last_resume = Some(sample.wall);
             tick = Tick::Resumed(slept);
         }
-    }
-    st.ring.push_back(sample);
-    while st.ring.len() > cap {
-        st.ring.pop_front();
     }
     if load.is_some() {
         st.load = load;
@@ -300,8 +367,22 @@ pub fn record(shared: &Shared, sample: FastSample, load: Option<mem::LoadAvg>, m
     if meminfo.is_some() {
         st.mem = meminfo;
     }
-    let FastState { ring, history, mem, .. } = &mut *st;
-    history.observe(ring, mem.as_ref());
+    st.live.push_back(sample.clone());
+    while st.live.len() > LIVE_KEEP {
+        st.live.pop_front();
+    }
+    // Just after a resume the ring is empty: any sample will do to start it.
+    if regular || st.ring.is_empty() {
+        st.ring.push_back(sample);
+        while st.ring.len() > cap {
+            st.ring.pop_front();
+        }
+        let FastState { ring, history, mem, .. } = &mut *st;
+        history.observe(ring, mem.as_ref());
+    }
+    st.taken += 1;
+    drop(st);
+    shared.fast_cv.notify_all();
     tick
 }
 
@@ -310,23 +391,21 @@ pub fn fast_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'stat
     let period = Duration::from_secs_f64(cfg.sample_interval);
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
+        let regular = Instant::now() >= next;
         let (sample, load, meminfo) = c.sample();
         match sample {
             Some(s) => {
-                if let Tick::Resumed(slept) = record(&shared, s, load, meminfo) {
+                if let Tick::Resumed(slept) = store(&shared, s, load, meminfo, regular) {
                     log!("INFO", "resumed after about {:.0} s asleep", slept);
                     shared.events.resumed(Some(slept));
                 }
             }
             None => log!("WARN", "could not read /proc/stat"),
         }
-        next += period;
-        let now = Instant::now();
-        if next > now {
-            std::thread::sleep(next - now);
-        } else {
-            next = now;
+        if regular {
+            next = (next + period).max(Instant::now());
         }
+        shared.wait_for_tick(next);
     }
 }
 
@@ -511,8 +590,12 @@ pub struct Metrics {
     /// Seconds the rates below actually cover (≥ the requested window once
     /// the agent has run that long).
     pub window: Option<f64>,
+    /// Set on the answer to `?live=1`: the rates are those of the newest
+    /// sample, and asking again waits for the next one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
     pub cpu: Option<cpu::CpuUsage>,
-    /// Highest 10-s CPU usage within the window, percent.
+    /// Highest 10-s CPU usage within the window, percent; `null` when live.
     pub cpu_peak: Option<f64>,
     pub load: Option<mem::LoadAvg>,
     pub memory: Option<mem::MemReport>,
@@ -560,16 +643,37 @@ fn rate(a: u64, b: u64, dt: f64) -> Option<f64> {
 
 impl Shared {
     pub fn metrics(&self, window: f64) -> Metrics {
-        let window = window.clamp(self.interval, MAX_WINDOW);
+        self.readings(window.clamp(self.interval, MAX_WINDOW), false)
+    }
+
+    /// Wait for the next sample and report its rates, with the sampler at
+    /// `LIVE_STEP` for as long as somebody keeps asking.
+    pub fn metrics_live(&self) -> Metrics {
+        {
+            let mut st = lock(&self.fast);
+            let seen = st.taken;
+            let start = Instant::now();
+            st.live_until = Some(start + LIVE_LEASE);
+            self.fast_cv.notify_all();
+            while st.taken == seen {
+                let Some(left) = LIVE_WAIT.checked_sub(start.elapsed()) else { break };
+                st = self.fast_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+        self.readings(LIVE_STEP, true)
+    }
+
+    fn readings(&self, window: f64, live: bool) -> Metrics {
         let now = monotonic();
         let ((cpu, cpu_peak), net, span, load, memory, fast_age, suspend, pressure, vm, disks, cgroups) = {
             let st = lock(&self.fast);
-            let picked = pick(&st.ring, window);
+            let ring = if live { &st.live } else { &st.ring };
+            let picked = pick(ring, window);
             let span = picked.map(|(a, b)| round(b.mono - a.mono, 1));
             let dt = picked.map(|(a, b)| b.mono - a.mono).unwrap_or(0.0);
             let cpu = picked.and_then(|(a, b)| cpu::usage(&a.cpu, &b.cpu));
             let pressure = picked.and_then(|(a, b)| psi::rates(a.psi.as_ref()?, b.psi.as_ref()?, dt));
-            let newest = st.ring.back();
+            let newest = ring.back();
             let vm = newest
                 .and_then(|n| n.vm.as_ref())
                 .map(|v| vmstat::report(picked.and_then(|(a, _)| a.vm.as_ref()), v, dt, self.page));
@@ -592,7 +696,7 @@ impl Shared {
                         .collect()
                 })
                 .unwrap_or_default();
-            let net = match st.ring.back() {
+            let net = match ring.back() {
                 None => Vec::new(),
                 Some(newest) => newest
                     .net
@@ -612,8 +716,8 @@ impl Shared {
                     })
                     .collect(),
             };
-            let fast_age = st.ring.back().map(|s| round(now - s.mono, 1));
-            let cpu_peak = st.history.cpu_peak(wall(), window);
+            let fast_age = ring.back().map(|s| round(now - s.mono, 1));
+            let cpu_peak = if live { None } else { st.history.cpu_peak(wall(), window) };
             (
                 (cpu, cpu_peak),
                 net,
@@ -662,6 +766,7 @@ impl Shared {
             time: round(wall(), 3),
             boot_id: self.identity.boot_id.clone(),
             window: span,
+            live,
             cpu,
             cpu_peak,
             load,
@@ -992,6 +1097,98 @@ mod tests {
             record(&sh, sample(t, t, i, i, i), None, None);
         }
         assert_eq!(lock(&sh.fast).ring.len(), sh.ring_capacity());
+    }
+
+    #[test]
+    fn live_samples_change_nothing_else() {
+        // Two agents see the same load; somebody watches one of them live.
+        let (quiet, watched) = (Shared::new(ident(), 5.0), Shared::new(ident(), 5.0));
+        for i in 0..=300u64 {
+            let t = i as f64;
+            // Uneven load, so a wrong base sample would show.
+            let s = || sample(t, t, i * i, i * 100, i * i * 10);
+            if i % 5 == 0 {
+                record(&quiet, s(), None, None);
+            }
+            store(&watched, s(), None, None, i % 5 == 0);
+        }
+        let json = |sh: &Shared, w: f64| {
+            let m = sh.metrics(w);
+            serde_json::to_value((m.window, m.cpu, m.cpu_peak, m.network, m.pressure, m.disks)).unwrap()
+        };
+        for w in [5.0, 60.0, 900.0] {
+            assert_eq!(json(&quiet, w), json(&watched, w), "window {w}");
+        }
+        assert_eq!(lock(&quiet.fast).ring.len(), lock(&watched.fast).ring.len());
+        assert_eq!(quiet.history(0.0).t, watched.history(0.0).t);
+        assert_eq!(quiet.history(0.0).cpu, watched.history(0.0).cpu);
+        // Live: the last second only, (300² - 299²) × 10 bytes of it.
+        let m = watched.readings(LIVE_STEP, true);
+        assert!(m.live);
+        assert_eq!(m.window, Some(1.0));
+        assert_eq!(m.network[0].rx_bytes_per_s, Some(5990.0));
+        assert!(m.cpu_peak.is_none());
+        assert_eq!(lock(&watched.fast).live.len(), LIVE_KEEP);
+    }
+
+    #[test]
+    fn suspend_noticed_by_a_live_sample() {
+        let sh = Shared::new(ident(), 5.0);
+        record(&sh, sample(0.0, 0.0, 0, 0, 0), None, None);
+        record(&sh, sample(5.0, 5.0, 50, 450, 100), None, None);
+        store(&sh, sample(6.0, 6.0, 60, 540, 100), None, None, false);
+        let t = store(&sh, sample(7.0, 3607.0, 70, 630, 200), None, None, false);
+        assert_eq!(t, Tick::Resumed(3600.0));
+        assert!(sh.readings(LIVE_STEP, true).cpu.is_none(), "no live rate across a suspend");
+        let m = sh.metrics(30.0);
+        assert!(m.cpu.is_none());
+        assert_eq!(m.network.len(), 1, "the interfaces are still there");
+        assert_eq!(m.suspend.count, 1);
+    }
+
+    #[test]
+    fn live_ticks_line_up_with_the_ring() {
+        let now = Instant::now();
+        let due = |left: f64| {
+            let d = live_due(now, now + Duration::from_secs_f64(left)) - now;
+            (d.as_secs_f64() * 1000.0).round() / 1000.0
+        };
+        assert_eq!(due(5.0), 1.0);
+        assert_eq!(due(4.3), 1.3); // 0.3 would crowd the sample just taken
+        assert_eq!(due(3.7), 0.7);
+        assert_eq!(due(1.0), 1.0);
+        assert_eq!(due(0.2), 0.2); // the ring's own sample is never moved
+        assert_eq!(due(0.0), 0.0);
+    }
+
+    #[test]
+    fn a_live_client_speeds_up_the_sampler() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let cfg = Arc::new(Config { sample_interval: 30.0, ..Default::default() });
+        let sh = Arc::new(Shared::new(ident(), cfg.sample_interval));
+        let t = {
+            let (sh, cfg) = (sh.clone(), cfg.clone());
+            std::thread::spawn(move || fast_loop(sh, Root::new("/"), cfg, &STOP))
+        };
+        while lock(&sh.fast).taken == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Mid-way to a sample 30 s off, the first request gets one at once.
+        let t0 = Instant::now();
+        sh.metrics_live();
+        assert!(t0.elapsed() < Duration::from_millis(500), "{:?}", t0.elapsed());
+        // Each one after that waits for a new sample, about a step later.
+        sh.metrics_live();
+        let taken = lock(&sh.fast).taken;
+        let t0 = Instant::now();
+        let m = sh.metrics_live();
+        assert_eq!(lock(&sh.fast).taken, taken + 1);
+        let e = t0.elapsed().as_secs_f64();
+        assert!((0.7..1.8).contains(&e), "{e}");
+        assert!((0.7..1.8).contains(&m.window.unwrap()), "{:?}", m.window);
+        assert_eq!(lock(&sh.fast).ring.len(), 1, "live samples stay out of the ring");
+        STOP.store(true, Ordering::Relaxed);
+        t.join().unwrap(); // still live, so it wakes within a step
     }
 }
 

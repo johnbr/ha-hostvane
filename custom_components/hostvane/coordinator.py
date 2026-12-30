@@ -29,6 +29,7 @@ from .const import (
     STATE_STOPPED,
 )
 from .history import HistoryBuffer
+from .realtime import RealtimeFeed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +86,7 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._store = store
         self._instance: str | None = None
         self.history = HistoryBuffer()
+        self.realtime = RealtimeFeed(self)
         self._seq = 0
         super().__init__(
             hass,
