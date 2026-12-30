@@ -118,3 +118,10 @@
 # mains) is also pushed to Home Assistant at once.
 #interval = 10
 #timeout = 3
+
+[packages]
+# What portage, apt or dnf is installing, read from their logs; nothing is
+# run. On Gentoo the log is for the portage group only, so install.sh adds
+# the agent's user to it, unless this is off. That group can also write to
+# portage's build directory and ccache.
+#enabled = true

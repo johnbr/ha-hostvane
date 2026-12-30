@@ -1,4 +1,4 @@
-"""Binary sensors for one host: hung tasks, services, clock, disk health."""
+"""Binary sensors for one host: hung tasks, services, clock, disks, packages."""
 
 from __future__ import annotations
 
@@ -60,6 +60,24 @@ def _unhealthy(d: Data) -> list[dict[str, Any]]:
     ]
 
 
+def _installing(d: Data) -> bool | None:
+    packages = get("packages")(d)
+    # With an error (a log the agent may not read) there is no answer.
+    if not isinstance(packages, dict) or packages.get("error"):
+        return None
+    return bool(packages.get("active"))
+
+
+def _package_run(d: Data) -> dict[str, Any]:
+    p = get("packages")(d) or {}
+    return {
+        "manager": p.get("manager"),
+        "done": p.get("done"),
+        "total": p.get("total"),
+        "current": [c.get("name") for c in p.get("current") or []],
+    }
+
+
 HOST_BINARY: tuple[HostvaneBinaryDescription, ...] = (
     HostvaneBinaryDescription(
         key="hung_tasks",
@@ -94,6 +112,14 @@ HOST_BINARY: tuple[HostvaneBinaryDescription, ...] = (
         device_class=BinarySensorDeviceClass.PROBLEM,
         value_fn=_clock_problem,
         exists_fn=lambda d: get("clock")(d) is not None,
+    ),
+    HostvaneBinaryDescription(
+        key="installing_packages",
+        translation_key="installing_packages",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        value_fn=_installing,
+        exists_fn=lambda d: _installing(d) is not None,
+        attrs_fn=_package_run,
     ),
 )
 
@@ -183,9 +209,11 @@ class HostvaneBinarySensor(HostvaneEntity, BinarySensorEntity):
     """A yes/no reading from the metrics payload."""
 
     entity_description: HostvaneBinaryDescription
-    # Lists that change with every hang or service flap; the state is what
-    # history needs.
-    _unrecorded_attributes = frozenset({"tasks", "not_running", "disks"})
+    # Lists that change with every hang, service flap or package; the state is
+    # what history needs.
+    _unrecorded_attributes = frozenset(
+        {"tasks", "not_running", "disks", "manager", "done", "total", "current"}
+    )
 
     def __init__(
         self,

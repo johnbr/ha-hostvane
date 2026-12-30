@@ -260,16 +260,20 @@ async def test_unannounced_silence_is_offline(
     assert status(hass) == "offline"
 
 
-async def test_ups_event_polls_at_once(
+@pytest.mark.parametrize(
+    ("event", "reason"),
+    [("ups", "rack: online → on_battery"), ("packages", "portage 14/18 llvm-23.1.3")],
+)
+async def test_news_event_polls_at_once(
     hass: HomeAssistant,
     agent: AsyncMock,
     entry: MockConfigEntry,
+    event: str,
+    reason: str,
 ) -> None:
-    """A UPS going onto battery is news: read it now, not at the next poll."""
+    """A UPS going onto battery, or the next package: read it now."""
     coordinator = await setup(hass, entry)
     calls = agent.metrics.call_count
-    await send(
-        hass, coordinator, {"event": "ups", "reason": "rack: online → on_battery"}
-    )
+    await send(hass, coordinator, {"event": event, "reason": reason})
     assert agent.metrics.call_count > calls
     assert status(hass) == "online"

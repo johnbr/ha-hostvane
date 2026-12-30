@@ -166,9 +166,23 @@ if [ -e /dev/nvidiactl ]; then
         else
             addgroup "$USER_NAME" "$gpu_group"
         fi
-        gpu_restart=1
+        group_restart=1
     fi
 fi
+
+# Package progress: portage's log is for its own group only. "[packages]
+# enabled = false" in hostvane.toml leaves the agent out of it.
+for group in $("$BIN_DIR/hostvane" groups -c "$CONF_DIR/hostvane.toml" 2>/dev/null); do
+    if ! id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx "$group"; then
+        if command -v usermod >/dev/null 2>&1; then
+            usermod -a -G "$group" "$USER_NAME"
+        else
+            addgroup "$USER_NAME" "$group"
+        fi
+        echo "Added $USER_NAME to the $group group, to read the package manager's log."
+        group_restart=1
+    fi
+done
 
 # Discovery: announce the agent over mDNS where avahi is installed.
 if [ -d /etc/avahi/services ]; then
@@ -181,7 +195,7 @@ if [ -d /etc/avahi/services ]; then
     fi
 fi
 
-if [ -n "${gpu_restart:-}" ]; then
+if [ -n "${group_restart:-}" ]; then
     case $(init_system) in
     systemd) systemctl restart hostvane ;;
     openrc) rc-service hostvane restart ;;

@@ -35,6 +35,8 @@ usage:
                    [-c FILE]            woken (run by the sleep hook; always exits 0)
   hostvane id      [-c FILE]            print this host's id (as HA records it)
   hostvane port    [-c FILE]            print the port HA should use
+  hostvane groups  [-c FILE]            print the groups the agent's user needs to read
+                                        this host's package logs (portage on Gentoo)
   hostvane smart   [-c FILE] [--loop]   as root: check each disk's SMART health with
                                         smartctl for the agent to report; --loop
                                         repeats every [smart] interval
@@ -105,23 +107,31 @@ fn main() -> ExitCode {
             notify(&args);
             Ok(())
         }
-        "run" | "pair" | "check" | "id" | "port" | "smart" => match Config::load(&args.config, args.explicit_config) {
-            Err(e) => Err(e),
-            Ok(cfg) => match args.cmd.as_str() {
-                "run" => run(cfg),
-                "pair" => pair(&cfg, args.host.as_deref()),
-                "smart" => smart(&cfg, args.looping),
-                "id" => {
-                    println!("{}", collect::system::host_id(&Root::new(&cfg.root), &cfg.state_dir));
-                    Ok(())
-                }
-                "port" => {
-                    println!("{}", port(&cfg));
-                    Ok(())
-                }
-                _ => check(&cfg),
-            },
-        },
+        "run" | "pair" | "check" | "id" | "port" | "groups" | "smart" => {
+            match Config::load(&args.config, args.explicit_config) {
+                Err(e) => Err(e),
+                Ok(cfg) => match args.cmd.as_str() {
+                    "run" => run(cfg),
+                    "pair" => pair(&cfg, args.host.as_deref()),
+                    "smart" => smart(&cfg, args.looping),
+                    "id" => {
+                        println!("{}", collect::system::host_id(&Root::new(&cfg.root), &cfg.state_dir));
+                        Ok(())
+                    }
+                    "port" => {
+                        println!("{}", port(&cfg));
+                        Ok(())
+                    }
+                    "groups" => {
+                        if cfg.packages.enabled {
+                            collect::packages::groups(&Root::new(&cfg.root)).iter().for_each(|g| println!("{g}"));
+                        }
+                        Ok(())
+                    }
+                    _ => check(&cfg),
+                },
+            }
+        }
         other => Err(format!("unknown command: {other}\n\n{USAGE}")),
     };
     match result {
@@ -255,6 +265,9 @@ fn run(cfg: Config) -> Result<(), String> {
     if cfg.ups.enabled {
         spawn("ups", collect::ups_loop)?;
     }
+    if cfg.packages.enabled {
+        spawn("packages", collect::package_loop)?;
+    }
     spawn("fast", |sh, r, c, stop| {
         // The first sample was taken above; start one interval later.
         std::thread::sleep(std::time::Duration::from_secs_f64(c.sample_interval));
@@ -386,6 +399,9 @@ fn check(cfg: &Config) -> Result<(), String> {
         let mut g = collect::gpu::GpuCollector::new(root.clone(), cfg.gpu.nvidia_smi.clone());
         let gpus = g.collect();
         shared.set_gpu(collect::GpuState { gpus, error: g.error.clone(), updated_mono: Some(util::monotonic()) });
+    }
+    if cfg.packages.enabled {
+        shared.set_packages(collect::packages::PackageCollector::new(root.clone()).collect());
     }
     let out = serde_json::json!({ "info": shared.info(), "metrics": shared.metrics(2.0) });
     println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());

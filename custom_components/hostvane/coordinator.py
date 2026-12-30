@@ -301,6 +301,9 @@ class HostvaneCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # The agent answered, so the host is up, unless its newest news is
         # that it is going away.
         going = last in ("suspend", "stopping") or suspending
-        # A UPS going onto battery (or back) can't wait for the next poll.
-        if not going and (self.state != STATE_ONLINE or last in ("resume", "ups")):
+        # A UPS going onto battery (or back) can't wait for the next poll, nor
+        # can the next package of an update somebody is watching.
+        if not going and (
+            self.state != STATE_ONLINE or last in ("resume", "ups", "packages")
+        ):
             await self.async_request_refresh()

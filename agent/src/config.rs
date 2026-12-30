@@ -40,6 +40,7 @@ pub struct Config {
     pub services: ServiceConfig,
     pub gpu: GpuConfig,
     pub ups: UpsConfig,
+    pub packages: PackageConfig,
     /// Serve `GET /metrics` in the Prometheus text format (bearer token
     /// required, like every other route).
     pub prometheus: bool,
@@ -69,6 +70,7 @@ impl Default for Config {
             services: ServiceConfig::default(),
             gpu: GpuConfig::default(),
             ups: UpsConfig::default(),
+            packages: PackageConfig::default(),
             prometheus: false,
             control_socket: PathBuf::from("/run/hostvane/control.sock"),
         }
@@ -293,6 +295,20 @@ impl Default for UpsConfig {
             interval: 10.0,
             timeout: 3.0,
         }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PackageConfig {
+    /// Report what portage, apt or dnf is installing, from its logs. When
+    /// off, `install.sh` doesn't add the agent to the `portage` group.
+    pub enabled: bool,
+}
+
+impl Default for PackageConfig {
+    fn default() -> Self {
+        PackageConfig { enabled: true }
     }
 }
 

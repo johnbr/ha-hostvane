@@ -33,7 +33,8 @@ pub struct Event {
     pub seq: u64,
     /// Unix time.
     pub time: f64,
-    /// `started`, `stopping`, `suspend` or `resume`.
+    /// `started`, `stopping`, `suspend`, `resume`, `hung_task`, `ups` or
+    /// `packages`.
     pub event: &'static str,
     /// `stopping`: `reboot`, `shutdown` or `service`.
     #[serde(skip_serializing_if = "Option::is_none")]

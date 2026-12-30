@@ -19,6 +19,7 @@ const BASIC = ["cpu", "memory", "network", "storage", "processes"];
 const SECTIONS = {
   cpu: "CPU",
   memory: "Memory",
+  packages: "Package installs",
   network: "Network",
   storage: "Filesystems",
   disks: "Disks",
@@ -109,6 +110,15 @@ function hoursAgo(h) {
   if (h === null) return "";
   if (h < 1) return "this hour";
   return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+const MANAGERS = { portage: "Portage", apt: "apt", dnf: "dnf" };
+
+/** A clock time, with the day when it isn't within the next or last 20 h. */
+function clock(t) {
+  const near = Math.abs(t * 1000 - Date.now()) < 20 * 3600 * 1000;
+  const time = { hour: "2-digit", minute: "2-digit" };
+  return new Date(t * 1000).toLocaleString([], near ? time : { weekday: "short", month: "short", day: "numeric", ...time });
 }
 
 const HEALTH = {
@@ -1132,6 +1142,7 @@ class HostvaneCard extends HTMLElement {
     if (this._shown("memory")) tiles.push(this._memTile(m));
     if (tiles.length) sections.push(`<div class="tiles">${tiles.join("")}</div>`);
     const folds = [
+      ["packages", () => this._packages(m)],
       ["network", () => this._network(m)],
       ["storage", () => this._storage(m)],
       ["disks", () => this._disks(m)],
@@ -1393,6 +1404,76 @@ class HostvaneCard extends HTMLElement {
         <div class="plist">${list}</div>`;
     };
     return ["mdi:format-list-numbered", "Processes", summary, body];
+  }
+
+  /**
+   * What the package manager is installing. A line that is only there while
+   * it runs; idle, "Show more" has the last run.
+   */
+  _packages(m) {
+    const p = m.packages;
+    if (!p || !(p.active || this._more)) return null;
+    const title = MANAGERS[p.manager] || esc(p.manager);
+    const count = (n) => `${n} package${n === 1 ? "" : "s"}`;
+    if (!p.active) {
+      const l = p.last;
+      const what = !l ? "" : l.done < l.total ? `${l.done} of ${count(l.total)}` : count(l.done);
+      const summary = p.error
+        ? `<span class="ell">can't read its log</span>`
+        : l
+          ? `<span class="muted">last run</span> <b>${clock(l.finished)}</b><span class="ell">${what}</span>`
+          : `<span class="muted">no recent run</span>`;
+      const body = () =>
+        `<div class="muted small pad">${
+          p.error ? esc(p.error) : l ? `Nothing is being installed. The last run ended ${clock(l.finished)}, with ${what} done.` : "Nothing is being installed."
+        }</div>`;
+      return ["mdi:package-variant-closed", title, summary, body];
+    }
+    const now = p.current || [];
+    const paused = this._snap?.state === "asleep";
+    // The host's own clock, so that one running late doesn't shift it.
+    const done = !paused && num(p.eta) !== null && num(m.time) !== null ? `done ~${clock(m.time + p.eta)}` : "";
+    const at = now.map((c) => c.n).filter((n) => n !== null && n !== undefined);
+    const inRow = at.length > 1 && at.every((n, i) => !i || n === at[i - 1] + 1);
+    const which = inRow ? `${at[0]}–${at[at.length - 1]}` : at.join(", ");
+    const phase = p.phase || "Working";
+    // Portage's phases change with each package; the others' are the run's.
+    const doing = now.length && p.manager !== "portage" ? `<span class="muted">${esc(phase)}</span>` : "";
+    const progress = at.length || num(p.done) !== null ? `<b>${esc(which || p.done)}/${p.total ?? "?"}</b>` : "";
+    const names = now.map((c) => c.name).join(", ") || (doing ? "" : phase);
+    const summary = `${doing}${p.total ? progress : ""}<span class="ell">${esc(names)}</span>
+      ${paused ? `<span class="muted">paused</span>` : done ? `<span class="muted">${done}</span>` : ""}`;
+    // As of the last poll, so seconds would only look precise.
+    const sofar = (s) => (s < 60 ? "<1m" : duration(s));
+    const one = (c) => {
+      const [el, last] = [num(c.elapsed), num(c.last_duration)];
+      const left = last !== null && el !== null ? last - el : null;
+      const facts = [
+        last !== null && `last time ${last < 60 ? `${Math.round(last)}s` : duration(last)}`,
+        left !== null && !paused && (left >= 60 ? `~${duration(left)} left` : left >= 0 ? "under 1m left" : "overrunning"),
+        last === null && p.manager === "portage" && "never built here before",
+      ].filter(Boolean);
+      return `<div class="disk">
+        <div class="d-top" data-action="info" data-arg="installing_packages">
+          <b class="ell">${esc(c.name)}</b><span class="d-model muted">${esc(c.phase)}</span>
+          ${el !== null ? `<span>${esc(sofar(el))}</span>` : ""}
+        </div>
+        ${left !== null ? plainBar((100 * el) / Math.max(last, 1), C.cpu) : ""}
+        ${facts.length ? `<div class="d-sub flush">${facts.join(" · ")}</div>` : ""}
+      </div>`;
+    };
+    const body = () => {
+      const r = p.remaining;
+      const run = num(p.started) !== null && num(m.time) !== null ? m.time - p.started : null;
+      const facts = [
+        num(p.total) !== null && `${p.done ?? 0} of ${count(p.total)} done`,
+        r && r.count && `${r.count} still to start${r.unknown ? `, ${r.unknown} of them new here` : ""}`,
+        run !== null && `${sofar(run)} so far`,
+        done,
+      ].filter(Boolean);
+      return `${now.map(one).join("")}<div class="d-sub flush">${esc(facts.join(" · ") || phase)}</div>`;
+    };
+    return ["mdi:package-down", title, summary, body];
   }
 
   _ups(m) {
@@ -1753,7 +1834,7 @@ ha-icon { --mdc-icon-size: 18px; }
   color: var(--error-color, #db4437); background: color-mix(in srgb, var(--error-color, #db4437) 12%, transparent); }
 .body { margin-top: 14px; display: grid; gap: 12px; transition: opacity .3s; }
 .folds { display: grid; }
-.fold { border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+.fold { min-width: 0; border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
 .fold:last-child { border-bottom: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
 .fold-head { display: grid; grid-template-columns: auto 1fr 20px; align-items: center; gap: 10px; padding: 10px 2px;
   cursor: pointer; border-radius: 8px; -webkit-tap-highlight-color: transparent; user-select: none; }
@@ -1834,10 +1915,12 @@ ha-icon { --mdc-icon-size: 18px; }
 .disk:last-of-type { border-bottom: none; }
 .d-top { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; min-width: 0; }
 .d-top b { flex: none; }
+.d-top b.ell { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .d-model { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .d-top .chip { flex: none; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .d-sub { font-size: 11px; color: var(--secondary-text-color); margin-top: 2px; padding-left: 17px; }
+.d-sub.flush { padding-left: 0; }
 .d-why { font-size: 12px; font-weight: 500; padding-left: 17px; margin-top: 2px; }
 .meter.tight { padding: 2px 0 0 17px; grid-template-columns: 34px 1fr 46px minmax(70px, 30%); }
 .ups .meter.tight { padding-left: 0; grid-template-columns: 52px 1fr 46px minmax(70px, 30%); }
