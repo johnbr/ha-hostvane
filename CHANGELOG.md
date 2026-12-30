@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/johnbr/ha-hostvane/compare/v0.10.0...v0.11.0) (2026-12-30)
+
+
+### Features
+
+* show what portage, apt or dnf is installing, as a line on the card and a binary sensor ([#36](https://github.com/johnbr/ha-hostvane/issues/36)) ([46dee62](https://github.com/johnbr/ha-hostvane/commit/46dee6235d3bcabc55cbe5533544a5a4dd13c61e))
+
 ## [0.10.0](https://github.com/johnbr/ha-hostvane/compare/v0.9.0...v0.10.0) (2026-12-30)
 
 
