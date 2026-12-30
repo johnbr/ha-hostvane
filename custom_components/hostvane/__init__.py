@@ -103,6 +103,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HostvaneConfigEntry) -> 
     coordinator.connection = _connection(entry.data)
     entry.runtime_data = coordinator
     entry.async_on_unload(entry.add_update_listener(_entry_updated))
+    entry.async_on_unload(coordinator.realtime.async_stop)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if coordinator.supports_events:
         entry.async_create_background_task(

@@ -6,6 +6,9 @@
  * disabled. Charts are seeded from the recorder history of the entities that
  * are enabled, then extended with each poll.
  *
+ * "Live" adds a second subscription (`hostvane/realtime`) with a reading a
+ * second. It lasts only while somebody looks: see _startLive.
+ *
  * No build step and no dependencies: the integration serves this file and
  * registers it with the frontend.
  */
@@ -33,6 +36,12 @@ const EXTRAS = Object.keys(SECTIONS).filter((s) => !BASIC.includes(s));
 // until this browser has chosen otherwise.
 const FOLDS = Object.keys(SECTIONS).filter((s) => s !== "cpu" && s !== "memory");
 const DEFAULT_OPEN = ["network"];
+
+// Live: how much the charts show, how long it runs before turning itself off,
+// and how long without a reading before giving up.
+const LIVE_SPAN = 300;
+const LIVE_MAX_MS = 10 * 60 * 1000;
+const LIVE_SILENT_MS = 20 * 1000;
 
 const STATUS = {
   online: { label: "Online", color: "var(--success-color, #43a047)" },
@@ -213,9 +222,10 @@ function pctMax(pts) {
 
 /**
  * An SVG area chart. `series` is [{pts: [[t, v]], color, fill}], drawn in
- * order; x spans [t0, t1], y spans [0, max].
+ * order; x spans [t0, t1], y spans [0, max]. `id` is unique within the card
+ * and stays the same between renders.
  */
-function chart(series, t0, t1, max, height = 56) {
+function chart(id, series, t0, t1, max, height = 56) {
   const W = 300;
   const H = height;
   const x = (t) => ((t - t0) / (t1 - t0)) * W;
@@ -223,9 +233,9 @@ function chart(series, t0, t1, max, height = 56) {
   let defs = "";
   let body = "";
   series.forEach((s, i) => {
-    const id = `g${i}${Math.random().toString(36).slice(2, 7)}`;
+    const fill = `g-${id}-${i}`;
     if (s.fill) {
-      defs += `<linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1">
+      defs += `<linearGradient id="${fill}" x1="0" x2="0" y1="0" y2="1">
         <stop offset="0" stop-color="${s.color}" stop-opacity="0.38"/>
         <stop offset="1" stop-color="${s.color}" stop-opacity="0.02"/></linearGradient>`;
     }
@@ -237,7 +247,7 @@ function chart(series, t0, t1, max, height = 56) {
       if (s.fill) {
         const a = x(run[0][0]).toFixed(1);
         const b = x(run[run.length - 1][0]).toFixed(1);
-        body += `<path d="${line}L${b},${H}L${a},${H}Z" fill="url(#${id})" stroke="none"/>`;
+        body += `<path d="${line}L${b},${H}L${a},${H}Z" fill="url(#${fill})" stroke="none"/>`;
       }
       body += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="1.6"
         stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"
@@ -248,11 +258,71 @@ function chart(series, t0, t1, max, height = 56) {
     style="height:${H}px"><defs>${defs}</defs>${body}</svg>`;
 }
 
+/** The points in [t0, …], starting at t0 with the value that held there. */
+function clip(pts, t0) {
+  const i = pts.findIndex((p) => p[0] >= t0);
+  if (i === 0) return pts;
+  const held = i < 0 ? pts[pts.length - 1] : pts[i - 1];
+  const rest = i < 0 ? [] : pts.slice(i);
+  return held && held[1] !== null ? [[t0, held[1]], ...rest] : rest;
+}
+
 function bar(value, color, extra = "") {
   const v = Math.max(0, Math.min(100, num(value) ?? 0));
   return `<div class="bar ${extra}"><div style="width:${v}%;background:${
     level(v) || color
   }"></div></div>`;
+}
+
+// ------------------------------------------------------------------ render
+
+/** Whether `a`, on the page, can become `b` by changing it in place. */
+function same(a, b) {
+  if (a.nodeName !== b.nodeName) return false;
+  if (a.nodeType !== Node.ELEMENT_NODE) return true;
+  return a.getAttribute("data-key") === b.getAttribute("data-key") && a.classList[0] === b.classList[0];
+}
+
+/**
+ * Make `from`'s children those of `to`, changing the elements already there
+ * rather than replacing them. A fold that is open then doesn't play its
+ * opening again, a bar slides to its new value, and a tap or a tooltip isn't
+ * lost to a reading that arrives in the middle of it.
+ */
+function morph(from, to) {
+  let cur = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    let hit = cur;
+    while (hit && !same(hit, next)) hit = hit.nextSibling;
+    if (!hit) {
+      from.insertBefore(next, cur);
+      continue;
+    }
+    while (cur !== hit) {
+      const gone = cur;
+      cur = cur.nextSibling;
+      gone.remove();
+    }
+    cur = cur.nextSibling;
+    if (hit.nodeType !== Node.ELEMENT_NODE) {
+      if (hit.nodeValue !== next.nodeValue) hit.nodeValue = next.nodeValue;
+      continue;
+    }
+    // The tooltip and its line belong to the pointer, not to the readings.
+    if (hit.hasAttribute("data-keep")) continue;
+    for (const { name, value } of [...next.attributes]) {
+      if (hit.getAttribute(name) !== value) hit.setAttribute(name, value);
+    }
+    for (const { name } of [...hit.attributes]) {
+      if (!next.hasAttribute(name)) hit.removeAttribute(name);
+    }
+    morph(hit, next);
+  }
+  while (cur) {
+    const gone = cur;
+    cur = cur.nextSibling;
+    gone.remove();
+  }
 }
 
 // ------------------------------------------------------------------ card
@@ -363,6 +433,7 @@ class HostvaneCard extends HTMLElement {
     }
     if (prev && (prev.device_id !== config.device_id || prev.hours_to_show !== this._config.hours_to_show)) {
       this._unsubscribe();
+      this._stopLive();
       this._snap = null;
       this._series = null;
       this._fine = null;
@@ -383,6 +454,7 @@ class HostvaneCard extends HTMLElement {
 
   disconnectedCallback() {
     this._unsubscribe();
+    this._stopLive();
   }
 
   getCardSize() {
@@ -442,11 +514,114 @@ class HostvaneCard extends HTMLElement {
   _onSnapshot(snap) {
     this._lastEvent = Date.now();
     this._snap = snap;
+    if (snap.state !== "online") this._stopLive();
     if (!this._series) this._loadHistory();
     this._appendLive(snap);
     this._ingestFine(snap.history);
     if (this._open?.has("processes") && this._shown("processes")) this._loadProcesses();
     this._render();
+  }
+
+  // ---------------------------------------------------------------- live
+
+  /**
+   * A reading a second, until it is turned off. It turns itself off after
+   * ten minutes, when the page is hidden or the card leaves it, and when the
+   * host stops answering, and isn't remembered: a dashboard left open on a
+   * wall shouldn't keep every host sampling fast for good.
+   */
+  async _startLive() {
+    if (this._live || !this._hass || this._snap?.state !== "online") return;
+    const live = { interval: 1, metrics: null, pts: {}, last: Date.now() };
+    this._live = live;
+    this._liveNote = null;
+    live.hidden = () => document.hidden && this._stopLive();
+    document.addEventListener("visibilitychange", live.hidden);
+    live.timer = setTimeout(() => this._stopLive(), LIVE_MAX_MS);
+    live.watch = setInterval(() => {
+      if (Date.now() - live.last > LIVE_SILENT_MS) this._stopLive("Live stopped: no readings from the host.");
+    }, 5000);
+    this._render();
+    try {
+      const unsub = await this._hass.connection.subscribeMessage((ev) => this._onLive(live, ev), {
+        type: "hostvane/realtime",
+        device_id: this._config.device_id,
+      });
+      // Turned off again before the answer came.
+      if (this._live !== live) Promise.resolve(unsub()).catch(() => {});
+      else live.unsub = unsub;
+    } catch (err) {
+      if (this._live === live) this._stopLive(`Live isn't available: ${err?.message || err}`);
+    }
+  }
+
+  _stopLive(note = null) {
+    const live = this._live;
+    if (!live) return;
+    this._live = null;
+    this._liveNote = note;
+    clearTimeout(live.timer);
+    clearInterval(live.watch);
+    document.removeEventListener("visibilitychange", live.hidden);
+    if (live.unsub) Promise.resolve(live.unsub()).catch(() => {});
+    if (note) {
+      setTimeout(() => {
+        if (this._liveNote === note) this._liveNote = null;
+        this._render();
+      }, 30000);
+    }
+    this._render();
+  }
+
+  _onLive(live, ev) {
+    if (this._live !== live) return;
+    if (ev.ended) {
+      this._stopLive();
+      return;
+    }
+    live.last = Date.now();
+    live.interval = ev.interval || 1;
+    live.metrics = ev.metrics || {};
+    const m = live.metrics;
+    const t = num(m.time);
+    if (t !== null) {
+      const push = (k, v) => {
+        v = num(v);
+        const s = (live.pts[k] ||= []);
+        const last = s.length ? s[s.length - 1][0] : null;
+        if (last !== null && t <= last) return;
+        // Requests were lost: break the line rather than draw across.
+        if (last !== null && t - last > 3 * live.interval + 2) s.push([last + live.interval, null]);
+        s.push([t, v]);
+        while (s[0][0] < t - LIVE_SPAN - 60) s.shift();
+      };
+      push("cpu", m.cpu?.usage);
+      push("mem", m.memory?.used_percent);
+      const name = this._nic()?.name;
+      const nic = (m.network || []).find((n) => n.name === name);
+      push("rx", nic?.rx_bytes_per_s);
+      push("tx", nic?.tx_bytes_per_s);
+    }
+    this._render();
+  }
+
+  /** The readings to show: the last poll's, with the live ones over them. */
+  _metrics() {
+    return { ...(this._snap?.metrics || {}), ...(this._live?.metrics || {}) };
+  }
+
+  /**
+   * What a chart spans. Live ends at the newest reading by the host's clock,
+   * which at this scale can visibly differ from the browser's.
+   */
+  _range(k) {
+    const pts = this._live?.pts[k];
+    if (pts?.length) {
+      const t1 = pts[pts.length - 1][0];
+      return [t1 - LIVE_SPAN, t1];
+    }
+    const now = Date.now() / 1000;
+    return [now - this._config.hours_to_show * 3600, now];
   }
 
   _nic() {
@@ -523,8 +698,17 @@ class HostvaneCard extends HTMLElement {
     this._ver = (this._ver || 0) + 1;
   }
 
-  /** A chart's points: recorder history, then the 10-s points where held. */
+  /** A chart's points: what is held for `_range`, live ones last. */
   _pts(k) {
+    const [t0] = this._range(k);
+    const live = this._live?.pts[k] || [];
+    const held = this._held(k);
+    if (!live.length) return clip(held, t0);
+    return clip([...held.filter((p) => p[0] > t0 - 60 && p[0] < live[0][0]), ...live], t0);
+  }
+
+  /** Recorder history, then the 10-s points where held. */
+  _held(k) {
     const base = this._series?.[k] || [];
     const f = this._fine;
     let col = null;
@@ -635,6 +819,10 @@ class HostvaneCard extends HTMLElement {
     const { action, arg } = el.dataset;
     if (action === "more") {
       this._more = !this._more;
+    } else if (action === "live") {
+      this._liveNote = null;
+      if (this._live) this._stopLive();
+      else this._startLive();
     } else if (action === "fold") {
       const open = this._folds();
       if (open.has(arg)) open.delete(arg);
@@ -687,7 +875,7 @@ class HostvaneCard extends HTMLElement {
     if (!parts) return "";
     const [icon, title, summary, body] = parts;
     const open = this._folds().has(key);
-    return `<section class="fold ${open ? "open" : ""}">
+    return `<section class="fold ${open ? "open" : ""}" data-key="${key}">
       <div class="fold-head" data-action="fold" data-arg="${key}" role="button" aria-expanded="${open}">
         <span class="label"><ha-icon icon="${icon}"></ha-icon>${title}</span>
         <span class="sum">${summary}</span>
@@ -698,46 +886,83 @@ class HostvaneCard extends HTMLElement {
 
   _onPointer(ev) {
     const box = ev.target.closest?.(".plot");
-    const tip = box?.querySelector(".tip");
-    if (!box || !tip) return;
+    if (!box) return;
+    this._hover = { box, x: ev.clientX };
+    this._showTip();
+  }
+
+  /** The tooltip where the pointer is; again after each render. */
+  _showTip() {
+    const { box, x } = this._hover || {};
+    const tip = box?.isConnected && box.querySelector(".tip");
+    if (!tip) return;
+    const cursor = box.querySelector(".cursor");
     const series = this._tips?.[box.dataset.plot];
-    if (!series) return;
     const r = box.getBoundingClientRect();
-    const f = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
-    const t = series.t0 + f * (series.t1 - series.t0);
+    const f = Math.min(1, Math.max(0, (x - r.left) / r.width));
     const parts = [];
-    let at = null;
-    for (const s of series.lines) {
-      const p = holding(s.pts, t);
-      if (!p || p[1] === null) continue;
-      at ??= t;
-      parts.push(`<span style="color:${s.color}">●</span> ${esc(s.fmt(p[1]))}`);
+    let t = 0;
+    if (series) {
+      t = series.t0 + f * (series.t1 - series.t0);
+      for (const s of series.lines) {
+        const p = holding(s.pts, t);
+        if (!p || p[1] === null) continue;
+        parts.push(`<span style="color:${s.color}">●</span> ${esc(s.fmt(p[1]))}`);
+      }
     }
     if (!parts.length) {
       tip.style.display = "none";
+      cursor.style.display = "none";
       return;
     }
-    const time = new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const fine = series.t1 - series.t0 <= 3600 ? { second: "2-digit" } : {};
+    const time = new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", ...fine });
     tip.innerHTML = `<b>${time}</b> ${parts.join(" ")}`;
     tip.style.display = "block";
-    const left = ((at - series.t0) / (series.t1 - series.t0)) * r.width;
+    const left = f * r.width;
     tip.style.left = `${Math.min(Math.max(left, 60), r.width - 60)}px`;
-    box.querySelector(".cursor").style.cssText = `display:block;left:${left}px`;
+    cursor.style.cssText = `display:block;left:${left}px`;
   }
 
   _onLeave(ev) {
     const box = ev.target.closest?.(".plot");
     if (!box) return;
-    box.querySelector(".tip").style.display = "none";
-    box.querySelector(".cursor").style.display = "none";
+    this._hover = null;
+    for (const el of box.querySelectorAll("[data-keep]")) el.style.display = "none";
+  }
+
+  /**
+   * Hold renders from a press to its release. Rows can change places with a
+   * new reading, and a tap must land on what was under the finger. A release
+   * can go missing (a context menu takes it), so not for longer than 2 s.
+   */
+  _onPress() {
+    this._pressed = true;
+    const done = () => {
+      clearTimeout(limit);
+      window.removeEventListener("pointerup", done, true);
+      window.removeEventListener("pointercancel", done, true);
+      // The click comes after pointerup.
+      setTimeout(() => {
+        this._pressed = false;
+        if (this._pending) this._render();
+      }, 0);
+    };
+    const limit = setTimeout(done, 2000);
+    window.addEventListener("pointerup", done, true);
+    window.addEventListener("pointercancel", done, true);
   }
 
   // ---------------------------------------------------------------- render
 
   _render() {
     if (!this._config) return;
+    this._pending = !!this._pressed;
+    if (this._pending) return;
     if (!this.shadowRoot) {
       this.attachShadow({ mode: "open" });
+      this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card></ha-card>`;
+      this.shadowRoot.addEventListener("pointerdown", () => this._onPress());
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
       this.shadowRoot.addEventListener("pointermove", (e) => this._onPointer(e));
       this.shadowRoot.addEventListener("pointerout", (e) => this._onLeave(e));
@@ -752,20 +977,24 @@ class HostvaneCard extends HTMLElement {
     } else {
       body = this._renderHost(s);
     }
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card>${body}</ha-card>`;
+    const next = document.createElement("template");
+    next.innerHTML = body;
     // A reading whose entity is disabled (or absent) has nothing to open:
     // don't dress it up as a link.
     const ents = this._snap?.entities || {};
-    for (const el of this.shadowRoot.querySelectorAll('[data-action="info"]')) {
+    for (const el of next.content.querySelectorAll('[data-action="info"]')) {
       if (ents[el.dataset.arg]) continue;
       el.removeAttribute("data-action");
       el.classList.add("noinfo");
       el.title = "No history: this reading's entity is disabled in Home Assistant";
     }
+    morph(this.shadowRoot.querySelector("ha-card"), next.content);
+    this._showTip();
   }
 
   _renderHost(s) {
-    const m = s.metrics || {};
+    const m = this._metrics();
+    const live = this._live;
     const cfg = this._config;
     const shown = new Set(cfg.sections || BASIC);
     const more = this._more;
@@ -820,16 +1049,32 @@ class HostvaneCard extends HTMLElement {
           <div class="sub">${esc(sub.join(" · "))}</div>
         </div>
         <div class="right">
-          <span class="pill" style="--st:${st.color}" data-action="info" data-arg="status">${st.label}</span>
+          <div class="pills">
+            ${stale ? "" : this._liveButton()}
+            <span class="pill" style="--st:${st.color}" data-action="info" data-arg="status">${st.label}</span>
+          </div>
           <span class="up">${
-            stale ? `for ${since(s.since)}` : uptime ? `up ${duration(uptime)}` : ""
+            stale ? `for ${since(s.since)}` : live ? `last ${LIVE_SPAN / 60} min` : uptime ? `up ${duration(uptime)}` : ""
           }</span>
         </div>
       </div>
+      ${this._liveNote ? `<div class="note"><ha-icon icon="mdi:pulse"></ha-icon> ${esc(this._liveNote)}</div>` : ""}
       ${stale ? `<div class="note">${this._staleNote(s)}</div>` : ""}
       ${this._alerts(m)}
       <div class="body ${stale ? "dim" : ""}">${sections.join("")}</div>
       ${toggle}`;
+  }
+
+  _liveButton() {
+    const live = this._live;
+    const slow = live && live.interval > 1;
+    const title = !live
+      ? "Show a reading every second. Turns itself off after 10 minutes"
+      : slow
+        ? `A reading every ${live.interval} s: update hostvane on the host for one a second`
+        : "A reading every second. Tap to stop";
+    return `<button class="live ${live ? "on" : ""}" data-action="live" aria-pressed="${!!live}" title="${title}">
+      <i></i>Live${slow ? ` · ${live.interval} s` : ""}</button>`;
   }
 
   _shown(key) {
@@ -884,23 +1129,21 @@ class HostvaneCard extends HTMLElement {
   }
 
   _plot(key, lines, max, fmt, height) {
-    const now = Date.now() / 1000;
-    const t0 = now - this._config.hours_to_show * 3600;
-    const gap = Math.max(3 * (this._snap?.interval || 60), 300);
+    const [t0, now] = this._range(key === "net" ? "rx" : key);
     const online = this._snap?.state === "online";
     const withData = lines
       .filter((l) => l.pts && l.pts.filter((p) => p[1] !== null).length > 1)
       .map((l) => {
         const last = l.pts[l.pts.length - 1];
-        const pts = l.pts.filter((p) => p[0] >= t0 - 3600);
+        const pts = l.pts;
         return online && last[1] !== null ? { ...l, pts: [...pts, [now, last[1]]] } : { ...l, pts };
       });
     if (!withData.length) {
       return `<div class="plot nodata" style="height:${height}px"><span>collecting…</span></div>`;
     }
-    this._tips[key] = { t0, t1: now, gap, lines: withData.map((l) => ({ ...l, fmt })) };
-    return `<div class="plot" data-plot="${key}">${chart(withData, t0, now, max, height)}
-      <div class="cursor"></div><div class="tip"></div></div>`;
+    this._tips[key] = { t0, t1: now, lines: withData.map((l) => ({ ...l, fmt })) };
+    return `<div class="plot" data-plot="${key}">${chart(key, withData, t0, now, max, height)}
+      <div class="cursor" data-keep></div><div class="tip" data-keep></div></div>`;
   }
 
   _cpuTile(m) {
@@ -1098,7 +1341,7 @@ class HostvaneCard extends HTMLElement {
         .map((g, i) => {
           const plot =
             i === 0
-              ? this._plot("gpu", [{ pts: this._series?.gpu, color: C.gpu, fill: true }], pctMax(this._series?.gpu), (v) => pct(v), 40)
+              ? this._plot("gpu", [{ pts: this._pts("gpu"), color: C.gpu, fill: true }], pctMax(this._pts("gpu")), (v) => pct(v), 40)
               : "";
           return `<div class="gpu">
             <div class="row" data-action="info" data-arg="gpu_${esc(g.id)}_utilization"><span>${esc(g.name || "GPU")}</span>
@@ -1364,6 +1607,17 @@ ha-icon { --mdc-icon-size: 18px; }
 .right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 .pill { font-size: 11px; font-weight: 600; letter-spacing: .3px; padding: 3px 9px; border-radius: 99px; cursor: pointer;
   color: var(--st); background: color-mix(in srgb, var(--st) 15%, transparent); }
+.pills { display: flex; align-items: center; gap: 6px; }
+.live { display: inline-flex; align-items: center; gap: 5px; font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .3px;
+  padding: 3px 9px; border: none; border-radius: 99px; cursor: pointer; white-space: nowrap; color: var(--secondary-text-color);
+  background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); -webkit-tap-highlight-color: transparent; }
+.live:hover { background: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+.live:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.live i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .6; }
+.live.on { color: var(--text-primary-color, #fff); background: var(--error-color, #db4437); }
+.live.on i { opacity: 1; animation: hv-live 1.6s ease-in-out infinite; }
+@keyframes hv-live { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .live.on i { animation: none; } }
 .up { font-size: 11px; color: var(--secondary-text-color); }
 .note { margin-top: 12px; padding: 8px 10px; border-radius: 10px; font-size: 13px; display: flex; gap: 8px; align-items: center;
   background: color-mix(in srgb, var(--secondary-text-color) 10%, transparent); color: var(--secondary-text-color); }

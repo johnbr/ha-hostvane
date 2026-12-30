@@ -201,7 +201,12 @@ pub fn route(api: &Api, req: &Request) -> Response {
                     Ok(s) => s,
                     Err(r) => return r,
                 };
-                let mut m = api.shared.metrics(window);
+                let live = match req.param("live") {
+                    None | Some("0") => false,
+                    Some("1") => true,
+                    Some(_) => return Response::error(400, "live must be 0 or 1"),
+                };
+                let mut m = if live { api.shared.metrics_live() } else { api.shared.metrics(window) };
                 m.history = since.map(|s| api.shared.history(s));
                 Response::json(200, &m)
             }
@@ -321,6 +326,8 @@ mod tests {
         r.query.push(("window".into(), "-1".into()));
         assert_eq!(route(&a, &r).status, 400);
         r.query[0].1 = "NaN".into();
+        assert_eq!(route(&a, &r).status, 400);
+        r.query[0] = ("live".into(), "yes".into());
         assert_eq!(route(&a, &r).status, 400);
     }
 

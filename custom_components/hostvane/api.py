@@ -101,6 +101,12 @@ class HostvaneClient:
             params["history_since"] = repr(history_since)
         return await self._get("/v1/metrics", params)
 
+    async def live(self, window: int) -> dict[str, Any]:
+        """The agent's next sample, a second after the last; asking keeps it
+        sampling that fast. An agent that can't answers at once, with rates
+        over `window` seconds and without `live` set."""
+        return await self._get("/v1/metrics", {"live": "1", "window": str(window)})
+
     async def processes(self, sort: str, limit: int) -> dict[str, Any]:
         """The last process scan, sorted by cpu or memory."""
         return await self._get("/v1/processes", {"sort": sort, "limit": str(limit)})

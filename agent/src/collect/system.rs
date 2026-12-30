@@ -121,33 +121,6 @@ pub fn hardware(root: &Root) -> Hardware {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn os_release() {
-        let o = parse_os_release("NAME=Gentoo\nID=gentoo\nPRETTY_NAME=\"Gentoo Linux\"\nVERSION_ID=\"2.18\"\n");
-        assert_eq!(o.id.as_deref(), Some("gentoo"));
-        assert_eq!(o.pretty_name.as_deref(), Some("Gentoo Linux"));
-        assert_eq!(o.version_id.as_deref(), Some("2.18"));
-    }
-
-    #[test]
-    fn cpu_models() {
-        let x86 = "processor\t: 0\nmodel name\t: Intel(R) Core(TM)   i5-8500T CPU @ 2.10GHz\n";
-        assert_eq!(cpu_model(x86).as_deref(), Some("Intel(R) Core(TM) i5-8500T CPU @ 2.10GHz"));
-        let pi = "processor\t: 0\nBogoMIPS\t: 108.00\nModel\t\t: Raspberry Pi 4 Model B Rev 1.4\n";
-        assert_eq!(cpu_model(pi).as_deref(), Some("Raspberry Pi 4 Model B Rev 1.4"));
-    }
-
-    #[test]
-    fn uname_works() {
-        let u = uname();
-        assert!(!u.release.is_empty() && !u.machine.is_empty());
-    }
-}
-
 // ------------------------------------------------------------ clock, kernel
 
 /// The kernel's view of clock discipline (`adjtimex`), as left by chrony
@@ -223,5 +196,32 @@ pub fn kernel_counters(root: &Root) -> KernelCounters {
         conntrack_percent,
         memory_errors_corrected: any.then_some(ce),
         memory_errors_uncorrected: any.then_some(ue),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_release() {
+        let o = parse_os_release("NAME=Gentoo\nID=gentoo\nPRETTY_NAME=\"Gentoo Linux\"\nVERSION_ID=\"2.18\"\n");
+        assert_eq!(o.id.as_deref(), Some("gentoo"));
+        assert_eq!(o.pretty_name.as_deref(), Some("Gentoo Linux"));
+        assert_eq!(o.version_id.as_deref(), Some("2.18"));
+    }
+
+    #[test]
+    fn cpu_models() {
+        let x86 = "processor\t: 0\nmodel name\t: Intel(R) Core(TM)   i5-8500T CPU @ 2.10GHz\n";
+        assert_eq!(cpu_model(x86).as_deref(), Some("Intel(R) Core(TM) i5-8500T CPU @ 2.10GHz"));
+        let pi = "processor\t: 0\nBogoMIPS\t: 108.00\nModel\t\t: Raspberry Pi 4 Model B Rev 1.4\n";
+        assert_eq!(cpu_model(pi).as_deref(), Some("Raspberry Pi 4 Model B Rev 1.4"));
+    }
+
+    #[test]
+    fn uname_works() {
+        let u = uname();
+        assert!(!u.release.is_empty() && !u.machine.is_empty());
     }
 }
