@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/johnbr/ha-hostvane/compare/v0.8.1...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* a Live button on the card, with a reading every second that entities and the recorder never see ([#32](https://github.com/johnbr/ha-hostvane/issues/32)) ([df22f5b](https://github.com/johnbr/ha-hostvane/commit/df22f5bb3abaa111de66eb799a37b89bd14191bd))
+
 ## [0.8.1](https://github.com/johnbr/ha-hostvane/compare/v0.8.0...v0.8.1) (2026-12-23)
 
 
