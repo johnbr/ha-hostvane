@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/johnbr/ha-hostvane/compare/v0.9.0...v0.10.0) (2026-12-30)
+
+
+### Features
+
+* **card:** an optional button to suspend or wake the host, held and then confirmed ([#34](https://github.com/johnbr/ha-hostvane/issues/34)) ([2adf700](https://github.com/johnbr/ha-hostvane/commit/2adf7001214271414c1e79cbdfbd3e1a2b143caf))
+
 ## [0.9.0](https://github.com/johnbr/ha-hostvane/compare/v0.8.1...v0.9.0) (2026-12-30)
 
 
