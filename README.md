@@ -259,9 +259,11 @@ activity, with any other block devices (md, dm) below; idle ones fold away. The
 UPS fold, on a host with one, shows whether it is on mains or battery with its
 charge, runtime and load, and opens to charge and load bars, power, voltages
 and the last self-test. With `packages` among
-the card's `sections`, a line with the package manager's progress appears while
-it runs, and only then; without it, that line is under **Show more**, which
-also has the last run. Each browser remembers which folds it left open, per host. Problems (hung
+the card's `sections`, the package manager's progress appears while it runs,
+and only then; without it, it is under **Show more**, which also has the last
+run. It opens to the detail by itself and closes when the run ends or the host
+goes to sleep; a tap closes it for that run. Each browser remembers which of
+the other folds it left open, per host. Problems (hung
 tasks, failed services, a failing disk, a UPS on battery or needing a new
 battery, an unsynchronised clock) always show at the top.
 
@@ -282,7 +284,7 @@ process names changed.
 | `process_count` | `10` | Rows in the expanded process list, 3-50. |
 | `sections` | `[cpu, memory, network, storage, processes]` | Sections always shown (`storage` is the Filesystems fold). Others: `packages`, `disks`, `ups`, `pressure`, `temperatures`, `gpu`, `cgroups`, `services`, `system`. |
 | `show_more` | `true` | Whether **Show more** reveals the other sections. |
-| `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. |
+| `expanded` | `[network]` | Folds open until a browser chooses otherwise; a browser that has tapped a fold keeps its own choice. Not `packages`, which is open while packages are being installed. |
 | `network` | the first interface | Which interface to chart. |
 | `network_unit` | `bits` | `bits` or `bytes` per second. |
 | `power_switch` | none | A switch that suspends and wakes this host: see [Suspend and wake](#suspend-and-wake). |
