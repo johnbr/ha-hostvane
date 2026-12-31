@@ -50,6 +50,12 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+  # The postinstall script copies it to /etc/systemd/system/hostvane.service.d
+  # on a host with an Intel GPU.
+  - src: contrib/systemd/intel-gpu.conf
+    dst: /usr/share/hostvane/systemd-intel-gpu.conf
+    file_info:
+      mode: 0644
   # The postinstall script fills in the port and host id and writes the
   # result to /etc/avahi/services when avahi is installed.
   - src: contrib/avahi/hostvane.service

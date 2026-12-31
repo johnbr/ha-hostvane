@@ -105,7 +105,7 @@ async def test_live_readings_reach_the_card_only(
         assert event["metrics"]["cpu"]["usage"] == cpu
         assert event["metrics"]["network"] == METRICS["network"]
         # Slower collectors' readings stay with the coordinator's polls.
-        assert set(event["metrics"]) <= set(LIVE_KEYS)
+        assert set(event["metrics"]) <= {*LIVE_KEYS, "gpus"}
         assert "filesystems" not in event["metrics"]
 
     await hass.async_block_till_done()
@@ -114,6 +114,23 @@ async def test_live_readings_reach_the_card_only(
     assert agent.metrics.await_count == polls
     assert coordinator.data is before
     assert coordinator.history.t == []
+
+
+async def test_gpus_are_live_only_when_read_for_it(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    live: LiveAgent,
+    entry: MockConfigEntry,
+) -> None:
+    """An older agent's GPU reading can be a minute old: it isn't live."""
+    device_id = await _setup(hass, entry)
+    ws = await hass_ws_client(hass)
+    await _watch(ws, 1, device_id)
+    gpus = [{"id": "gpu0", "utilization": 64.0}]
+    live.sample(1.0, gpus=gpus)
+    assert "gpus" not in (await ws.receive_json())["event"]["metrics"]
+    live.sample(2.0, gpus=gpus, collectors={"gpu_live": True})
+    assert (await ws.receive_json())["event"]["metrics"]["gpus"] == gpus
 
 
 async def test_one_loop_however_many_cards(

@@ -1,5 +1,6 @@
 //! hostvane: a tiny Linux host metrics agent for Home Assistant.
 
+mod caps;
 mod collect;
 mod config;
 mod control;
@@ -37,6 +38,8 @@ usage:
   hostvane port    [-c FILE]            print the port HA should use
   hostvane groups  [-c FILE]            print the groups the agent's user needs to read
                                         this host's package logs (portage on Gentoo)
+  hostvane caps    [-c FILE]            print the capability the agent needs to read
+                                        this host's GPU (cap_perfmon for Intel)
   hostvane smart   [-c FILE] [--loop]   as root: check each disk's SMART health with
                                         smartctl for the agent to report; --loop
                                         repeats every [smart] interval
@@ -107,7 +110,7 @@ fn main() -> ExitCode {
             notify(&args);
             Ok(())
         }
-        "run" | "pair" | "check" | "id" | "port" | "groups" | "smart" => {
+        "run" | "pair" | "check" | "id" | "port" | "groups" | "caps" | "smart" => {
             match Config::load(&args.config, args.explicit_config) {
                 Err(e) => Err(e),
                 Ok(cfg) => match args.cmd.as_str() {
@@ -120,6 +123,12 @@ fn main() -> ExitCode {
                     }
                     "port" => {
                         println!("{}", port(&cfg));
+                        Ok(())
+                    }
+                    "caps" => {
+                        if cfg.gpu.enabled && collect::i915::present(&Root::new(&cfg.root)) {
+                            println!("{}", collect::i915::CAPABILITY);
+                        }
                         Ok(())
                     }
                     "groups" => {
@@ -202,6 +211,9 @@ fn run(cfg: Config) -> Result<(), String> {
     }
     let cfg = Arc::new(cfg);
     let root = Root::new(&cfg.root);
+    // First of all: what the agent may start with a capability for, and then
+    // without it, before there is another thread or anything to connect to.
+    let intel = intel_counters(&cfg, &root)?;
     state::ensure_dir(&cfg.state_dir)?;
     let token = state::token(&cfg.state_dir, true)?;
     let identity = collect::identity(&root, &cfg.state_dir);
@@ -260,7 +272,16 @@ fn run(cfg: Config) -> Result<(), String> {
         spawn("procs", collect::proc_loop)?;
     }
     if cfg.gpu.enabled {
-        spawn("gpu", collect::gpu_loop)?;
+        if let Some(e) = &intel.error {
+            log!("WARN", "{e}");
+        }
+        let c = collect::gpu::GpuCollector::new(root.clone(), cfg.gpu.nvidia_smi.clone(), intel);
+        let (sh, interval) = (shared.clone(), cfg.gpu.interval);
+        std::thread::Builder::new()
+            .name("gpu".into())
+            .stack_size(256 * 1024)
+            .spawn(move || collect::gpu_loop(sh, c, interval, &STOP))
+            .map_err(|e| format!("spawn gpu: {e}"))?;
     }
     if cfg.ups.enabled {
         spawn("ups", collect::ups_loop)?;
@@ -375,8 +396,24 @@ fn port(cfg: &Config) -> u16 {
         .unwrap_or(config::DEFAULT_PORT)
 }
 
+/// Open the Intel GPU's counters, then drop the capability that took.
+fn intel_counters(cfg: &Config, root: &Root) -> Result<collect::i915::Counters, String> {
+    let c = if cfg.gpu.enabled && collect::i915::present(root) {
+        // Without it, opening them fails and says what is missing.
+        let _ = caps::take_up();
+        collect::i915::Counters::open(root)
+    } else {
+        Default::default()
+    };
+    caps::drop_all().map_err(|e| format!("could not give up the agent's capabilities: {e}"))?;
+    Ok(c)
+}
+
 fn check(cfg: &Config) -> Result<(), String> {
     let root = Root::new(&cfg.root);
+    let intel = intel_counters(cfg, &root)?;
+    let mut gpu = collect::gpu::GpuCollector::new(root.clone(), cfg.gpu.nvidia_smi.clone(), intel);
+    gpu.restart(collect::gpu::Pace::Regular);
     let shared = shared_for(cfg, &root, collect::identity(&root, &std::env::temp_dir()), 1.0);
     let mut c = collect::FastCollector::new(root.clone(), cfg);
     let mut pc = collect::procs::ProcessCollector::new(root.clone(), cfg.processes.clone());
@@ -396,9 +433,8 @@ fn check(cfg: &Config) -> Result<(), String> {
         shared.set_procs(pc.scan().snapshot);
     }
     if cfg.gpu.enabled {
-        let mut g = collect::gpu::GpuCollector::new(root.clone(), cfg.gpu.nvidia_smi.clone());
-        let gpus = g.collect();
-        shared.set_gpu(collect::GpuState { gpus, error: g.error.clone(), updated_mono: Some(util::monotonic()) });
+        let gpus = gpu.collect(collect::gpu::Pace::Regular);
+        shared.set_gpu(collect::GpuState { gpus, error: gpu.error.clone(), updated_mono: Some(util::monotonic()) });
     }
     if cfg.packages.enabled {
         shared.set_packages(collect::packages::PackageCollector::new(root.clone()).collect());

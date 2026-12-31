@@ -48,6 +48,16 @@ LIVE_KEYS = (
     "cgroups",
 )
 
+
+def _live_metrics(data: dict[str, Any]) -> dict[str, Any]:
+    """The live part of an answer. GPUs belong to it only when the agent read
+    them for this: before 0.13 they came at their own pace, once a minute."""
+    out = {k: data[k] for k in LIVE_KEYS if k in data}
+    if (data.get("collectors") or {}).get("gpu_live"):
+        out["gpus"] = data.get("gpus") or []
+    return out
+
+
 type LiveListener = Callable[[dict[str, Any] | None], None]
 
 
@@ -127,7 +137,7 @@ class RealtimeFeed:
             step = LIVE_STEP if live else FALLBACK_STEP
             reading = {
                 "interval": step,
-                "metrics": {k: data[k] for k in LIVE_KEYS if k in data},
+                "metrics": _live_metrics(data),
             }
             for listener in list(self._listeners.values()):
                 listener(reading)

@@ -630,6 +630,8 @@ class HostvaneCard extends HTMLElement {
       const nic = (m.network || []).find((n) => n.name === name);
       push("rx", nic?.rx_bytes_per_s);
       push("tx", nic?.tx_bytes_per_s);
+      // Not from an older agent, or where reading the GPU takes too long.
+      if (m.gpus) push("gpu", m.gpus[0]?.utilization);
     }
     this._render();
   }
@@ -1544,9 +1546,14 @@ class HostvaneCard extends HTMLElement {
     const gpus = m.gpus || [];
     if (!gpus.length) return null;
     const g0 = gpus[0];
+    // Which of its engines the figure is, where the GPU says.
+    const busiest = (g) => {
+      const e = num(g.utilization) > 0 && (g.engines || []).find((x) => x.utilization === g.utilization);
+      return e ? `<span class="muted">${esc(e.name)}</span> ` : "";
+    };
     const summary = `${gpus.length > 1 ? `<span class="muted">${gpus.length} GPUs</span>` : ""}
-      <b style="color:${C.gpu}">${pct(g0.utilization)}</b>
-      <span class="muted">VRAM ${pct(g0.memory_percent)}</span>
+      ${busiest(g0)}<b style="color:${C.gpu}">${pct(g0.utilization)}</b>
+      ${num(g0.memory_percent) !== null ? `<span class="muted">VRAM ${pct(g0.memory_percent)}</span>` : ""}
       ${num(g0.temperature) !== null ? `<span class="chip" style="--c:${tempColor(g0.temperature)}">${Math.round(g0.temperature)}°C</span>` : ""}`;
     const body = () =>
       gpus
@@ -1555,17 +1562,28 @@ class HostvaneCard extends HTMLElement {
             i === 0
               ? this._plot("gpu", [{ pts: this._pts("gpu"), color: C.gpu, fill: true }], pctMax(this._pts("gpu")), (v) => pct(v), 40)
               : "";
+          const chips = [
+            num(g.temperature) !== null && `<span class="chip" style="--c:${tempColor(g.temperature)}">${Math.round(g.temperature)}°C</span>`,
+            num(g.power) !== null && `<span class="chip">${g.power.toFixed(0)} W</span>`,
+            num(g.fan) !== null && `<span class="chip">fan ${pct(g.fan)}</span>`,
+          ].filter(Boolean);
           return `<div class="gpu">
             <div class="row" data-action="info" data-arg="gpu_${esc(g.id)}_utilization"><span>${esc(g.name || "GPU")}</span>
               <b style="color:${C.gpu}">${pct(g.utilization)}</b></div>
             ${plot}
-            <div class="meter"><span class="m-name">VRAM</span>${bar(g.memory_percent, C.gpu)}
-              <span class="m-val">${pct(g.memory_percent)}</span><span class="m-sub">${bytes(g.memory_used)} of ${bytes(g.memory_total, 0)}</span></div>
-            <div class="chips">
-              ${num(g.temperature) !== null ? `<span class="chip" style="--c:${tempColor(g.temperature)}">${Math.round(g.temperature)}°C</span>` : ""}
-              ${num(g.power) !== null ? `<span class="chip">${g.power.toFixed(0)} W</span>` : ""}
-              ${num(g.fan) !== null ? `<span class="chip">fan ${pct(g.fan)}</span>` : ""}
-            </div></div>`;
+            ${
+              num(g.memory_percent) !== null
+                ? `<div class="meter"><span class="m-name">VRAM</span>${bar(g.memory_percent, C.gpu)}
+              <span class="m-val">${pct(g.memory_percent)}</span><span class="m-sub">${bytes(g.memory_used)} of ${bytes(g.memory_total, 0)}</span></div>`
+                : ""
+            }
+            ${(g.engines || [])
+              .map(
+                (e) => `<div class="meter engine"><span class="m-name">${esc(e.name)}</span>${bar(e.utilization, C.gpu)}
+              <span class="m-val">${pct(e.utilization)}</span></div>`,
+              )
+              .join("")}
+            ${chips.length ? `<div class="chips">${chips.join("")}</div>` : ""}</div>`;
         })
         .join("");
     return ["mdi:expansion-card", "GPU", summary, body];
@@ -1902,6 +1920,7 @@ ha-icon { --mdc-icon-size: 18px; }
 .row { display: flex; justify-content: space-between; margin-top: 4px; }
 .meter { display: grid; grid-template-columns: minmax(48px, 22%) 1fr 46px minmax(70px, 26%); align-items: center; gap: 10px;
   font-size: 13px; padding: 3px 0; cursor: pointer; }
+.meter.engine { grid-template-columns: minmax(88px, 22%) 1fr 46px; }
 .m-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
 .m-sub { font-size: 11px; color: var(--secondary-text-color); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

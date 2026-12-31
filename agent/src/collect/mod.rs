@@ -21,6 +21,7 @@ pub mod fs;
 pub mod gpu;
 pub mod history;
 pub mod hwmon;
+pub mod i915;
 pub mod mem;
 pub mod net;
 pub mod packages;
@@ -159,6 +160,8 @@ pub struct Shared {
     slow: Mutex<SlowState>,
     procs: Mutex<procs::Snapshot>,
     gpu: Mutex<GpuState>,
+    /// The newest reading taken for a live client, while there is one.
+    gpu_live: Mutex<Option<GpuState>>,
     ups: Mutex<UpsState>,
     packages: Mutex<PackageState>,
 }
@@ -188,6 +191,7 @@ impl Shared {
             slow: Mutex::default(),
             procs: Mutex::default(),
             gpu: Mutex::default(),
+            gpu_live: Mutex::default(),
             ups: Mutex::default(),
             packages: Mutex::default(),
         }
@@ -203,6 +207,10 @@ impl Shared {
 
     pub fn set_gpu(&self, s: GpuState) {
         *lock(&self.gpu) = s;
+    }
+
+    pub fn set_gpu_live(&self, s: Option<GpuState>) {
+        *lock(&self.gpu_live) = s;
     }
 
     pub fn set_ups(&self, s: UpsState) {
@@ -230,6 +238,24 @@ impl Shared {
                 return;
             }
             st = self.fast_cv.wait_timeout(st, due - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+impl Shared {
+    /// Sleep until `until`, or until there is something for the live GPU
+    /// readings to do: a client went live or away, or (while one is) a sample
+    /// newer than `seen` was taken. Returns whether one is live, and the
+    /// newest sample's number.
+    fn wait_for_gpu(&self, until: Instant, was_live: bool, seen: u64) -> (bool, u64) {
+        let mut st = lock(&self.fast);
+        loop {
+            let now = Instant::now();
+            let live = st.is_live(now);
+            if now >= until || live != was_live || (live && st.taken != seen) {
+                return (live, st.taken);
+            }
+            st = self.fast_cv.wait_timeout(st, until - now).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 }
@@ -513,14 +539,58 @@ pub fn proc_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'stat
     }
 }
 
-/// GPUs on their own thread: a wedged driver can block a reading.
-pub fn gpu_loop(shared: Arc<Shared>, root: Root, cfg: Arc<Config>, stop: &'static AtomicBool) {
-    let mut c = gpu::GpuCollector::new(root, cfg.gpu.nvidia_smi.clone());
-    let period = Duration::from_secs_f64(cfg.gpu.interval);
+/// A live GPU reading may take one part in this many of the time: where
+/// `nvidia-smi` is slow (it loads the driver when nothing else has it open),
+/// live readings come further apart instead.
+const GPU_DUTY: u32 = 20;
+
+/// GPUs on their own thread: a wedged driver can block a reading. While a
+/// client is live they are read again after each of its samples, apart from
+/// the regular readings, which carry on as if nobody watched.
+pub fn gpu_loop(shared: Arc<Shared>, mut c: gpu::GpuCollector, interval: f64, stop: &'static AtomicBool) {
+    let period = Duration::from_secs_f64(interval);
+    let read = |c: &mut gpu::GpuCollector, pace| {
+        let gpus = c.collect(pace);
+        GpuState { gpus, error: c.error.clone(), updated_mono: Some(monotonic()) }
+    };
+    if c.restart(gpu::Pace::Regular) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let mut next = Instant::now();
+    // When the next live reading may be taken, while a client is live.
+    let mut live: Option<Instant> = None;
+    let mut took = Duration::MAX;
+    let mut seen = 0;
     while !stop.load(Ordering::Relaxed) {
-        let gpus = c.collect();
-        shared.set_gpu(GpuState { gpus, error: c.error.clone(), updated_mono: Some(monotonic()) });
-        std::thread::sleep(period);
+        if Instant::now() >= next {
+            shared.set_gpu(read(&mut c, gpu::Pace::Regular));
+            next = Instant::now() + period;
+        }
+        let (is_live, taken) = shared.wait_for_gpu(next, live.is_some(), seen);
+        let new = taken != seen;
+        seen = taken;
+        let start = Instant::now();
+        match live {
+            _ if !is_live => {
+                if live.take().is_some() {
+                    shared.set_gpu_live(None);
+                }
+                continue;
+            }
+            // Counters give their first reading with the next sample.
+            None if c.restart(gpu::Pace::Live) => {
+                live = Some(start);
+                continue;
+            }
+            Some(due) if !new || start < due => continue,
+            _ => {}
+        }
+        let s = read(&mut c, gpu::Pace::Live);
+        // No reading is worse than the last regular one: that shows instead.
+        shared.set_gpu_live((!s.gpus.is_empty()).then_some(s));
+        // One slow reading between quick ones is no reason to hold back.
+        let last = std::mem::replace(&mut took, start.elapsed());
+        live = Some(start + took.min(last) * GPU_DUTY);
     }
 }
 
@@ -591,6 +661,10 @@ pub struct Collectors {
     pub process_age: Option<f64>,
     pub process_duration_ms: f64,
     pub gpu_age: Option<f64>,
+    /// The GPU readings were taken for this live request, not at their own
+    /// slower pace.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_error: Option<String>,
     pub ups_age: Option<f64>,
@@ -780,9 +854,12 @@ impl Shared {
             let p = lock(&self.procs);
             (p.updated_mono.map(|_| p.summary(self.top)), p.updated_mono.map(|t| round(now - t, 1)), p.duration_ms)
         };
-        let (gpus, gpu_age, gpu_error) = {
-            let g = lock(&self.gpu);
-            (g.gpus.clone(), g.updated_mono.map(|t| round(now - t, 1)), g.error.clone())
+        let (gpus, gpu_age, gpu_error, gpu_live) = {
+            let of = |g: &GpuState| (g.gpus.clone(), g.updated_mono.map(|t| round(now - t, 1)), g.error.clone());
+            let watched = if live { lock(&self.gpu_live).as_ref().map(of) } else { None };
+            let is_live = watched.is_some();
+            let (gpus, age, error) = watched.unwrap_or_else(|| of(&lock(&self.gpu)));
+            (gpus, age, error, is_live)
         };
         let (upses, ups_age, ups_error) = {
             let u = lock(&self.ups);
@@ -828,6 +905,7 @@ impl Shared {
                 process_age,
                 process_duration_ms,
                 gpu_age,
+                gpu_live,
                 gpu_error,
                 ups_age,
                 ups_error,
@@ -1227,6 +1305,52 @@ mod tests {
         assert_eq!(lock(&sh.fast).ring.len(), 1, "live samples stay out of the ring");
         STOP.store(true, Ordering::Relaxed);
         t.join().unwrap(); // still live, so it wakes within a step
+    }
+
+    #[test]
+    fn live_gpu_readings_are_apart_from_the_regular_ones() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("hv-gpu-live-{}", std::process::id()));
+        let dev = dir.join("sys/class/drm/card0/device");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("vendor"), "0x1002").unwrap();
+        let busy = |v: &str| std::fs::write(dev.join("gpu_busy_percent"), v).unwrap();
+        let util = |m: &Metrics| (m.gpus.first().and_then(|g| g.utilization), m.collectors.gpu_live);
+        busy("7");
+        let sh = Arc::new(Shared::new(ident(), 30.0));
+        let c = gpu::GpuCollector::new(Root::new(&dir), None, i915::Counters::default());
+        let t = {
+            let sh = sh.clone();
+            std::thread::spawn(move || gpu_loop(sh, c, 3600.0, &STOP))
+        };
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            let t0 = Instant::now();
+            while !f() {
+                assert!(t0.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until("first regular reading", &|| util(&sh.metrics(60.0)).0 == Some(7.0));
+        busy("90");
+        let live_for = |d| {
+            lock(&sh.fast).live_until = Some(Instant::now() + d);
+            sh.fast_cv.notify_all();
+        };
+        live_for(Duration::from_secs(60));
+        until("first live reading", &|| util(&sh.readings(LIVE_STEP, true)) == (Some(90.0), true));
+        // Each new sample brings a new reading.
+        busy("30");
+        std::thread::sleep(Duration::from_millis(20));
+        store(&sh, sample(1.0, 1.0, 1, 1, 1), None, None, false);
+        until("next live reading", &|| util(&sh.readings(LIVE_STEP, true)).0 == Some(30.0));
+        // The polls that entities follow saw none of it.
+        assert_eq!(util(&sh.metrics(60.0)), (Some(7.0), false));
+        // Nobody live any more: their reading goes.
+        live_for(Duration::ZERO);
+        until("back to the regular one", &|| util(&sh.readings(LIVE_STEP, true)) == (Some(7.0), false));
+        STOP.store(true, Ordering::Relaxed);
+        drop(t); // asleep until its next regular reading
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

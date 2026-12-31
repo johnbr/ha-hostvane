@@ -126,6 +126,24 @@ EXTRA: dict[str, Any] = {
 }
 
 
+INTEL_GPU: dict[str, Any] = {
+    "id": "intel0",
+    "vendor": "intel",
+    "name": "Intel GPU",
+    "utilization": 15.1,
+    "engines": [
+        {"name": "3D", "utilization": 0.0},
+        {"name": "Video", "utilization": 15.1},
+    ],
+    "memory_used": None,
+    "memory_total": None,
+    "memory_percent": None,
+    "temperature": None,
+    "power": None,
+    "fan": None,
+}
+
+
 def _metrics(**changes: Any) -> dict[str, Any]:
     m = copy.deepcopy(METRICS) | copy.deepcopy(EXTRA)
     m.update(changes)
@@ -181,6 +199,27 @@ async def test_extra_entities(
     assert not ir.async_get(hass).async_get_issue(
         DOMAIN, f"psi_unavailable_{entry.entry_id}"
     )
+
+
+async def test_intel_gpu_has_only_what_it_reports(
+    hass: HomeAssistant,
+    agent: AsyncMock,
+    entry: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """No sensors that could only ever be unknown."""
+    state = {"metrics": _metrics(gpus=[INTEL_GPU])}
+    await _setup(hass, entry, agent, state)
+    s = hass.states.get
+    assert s("sensor.norm_intel_gpu_utilization").state == "15.1"
+    for missing in ("memory", "temperature", "power"):
+        assert s(f"sensor.norm_intel_gpu_{missing}") is None
+    # Utilization can be missing for a while; its sensor stays. A GPU that
+    # starts to report something gets the sensor for it.
+    state["metrics"] = _metrics(gpus=[INTEL_GPU | {"utilization": None, "power": 3.5}])
+    await _tick(hass, freezer)
+    assert s("sensor.norm_intel_gpu_utilization").state == "unavailable"
+    assert s("sensor.norm_intel_gpu_power").state == "3.5"
 
 
 async def test_hung_task_and_dead_service(

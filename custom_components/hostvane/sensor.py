@@ -769,7 +769,12 @@ def _item_entities(
     for g in data.get("gpus") or []:
         if isinstance(g, dict) and g.get("id"):
             for desc in _gpu_sensors(g["id"]):
-                add(desc, {"name": gpu_label(g)})
+                # An integrated GPU has no memory or temperature of its own.
+                if (
+                    desc.translation_key == "gpu_utilization"
+                    or desc.value_fn(data) is not None
+                ):
+                    add(desc, {"name": gpu_label(g)})
     for x in data.get("ups") or []:
         if isinstance(x, dict) and x.get("id"):
             for desc in _ups_sensors(x["id"]):

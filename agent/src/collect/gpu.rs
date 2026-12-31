@@ -1,4 +1,5 @@
-//! GPUs: NVIDIA through `nvidia-smi`, AMD through sysfs.
+//! GPUs: NVIDIA through `nvidia-smi`, AMD through sysfs, Intel through its
+//! perf counters (see `i915`).
 //!
 //! NVML itself is not loaded: `nvmlInit` costs about 22 MB of resident
 //! memory that `nvmlShutdown` never returns, four times the rest of the
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::i915;
 use crate::util::{Root, round};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -23,13 +25,24 @@ const QUERY: &str = "index,uuid,name,utilization.gpu,memory.used,memory.total,te
 const SMI_PATHS: &[&str] =
     &["/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/opt/bin/nvidia-smi", "/usr/sbin/nvidia-smi"];
 
+/// A part of the GPU that works on its own, such as the video decoder.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Engine {
+    pub name: String,
+    pub utilization: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Gpu {
-    /// `gpu0`, `gpu1` (NVIDIA, by index) or `card0` (AMD, by DRM card).
+    /// `gpu0`, `gpu1` (NVIDIA, by index), `card0` (AMD, by DRM card) or
+    /// `intel0`.
     pub id: String,
     pub vendor: &'static str,
     pub name: String,
     pub utilization: Option<f64>,
+    /// Intel only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub engines: Vec<Engine>,
     pub memory_used: Option<u64>,
     pub memory_total: Option<u64>,
     pub memory_percent: Option<f64>,
@@ -59,6 +72,7 @@ pub fn parse_smi(text: &str) -> Vec<Gpu> {
                 vendor: "nvidia",
                 name: f[2].to_string(),
                 utilization: num(f[3]),
+                engines: Vec::new(),
                 memory_used: used,
                 memory_total: total,
                 memory_percent: match (used, total) {
@@ -101,6 +115,7 @@ fn amd(root: &Root) -> Vec<Gpu> {
             vendor: "amd",
             name: format!("AMD GPU {card}"),
             utilization: Some(busy),
+            engines: Vec::new(),
             memory_used: used,
             memory_total: total,
             memory_percent: match (used, total) {
@@ -115,22 +130,33 @@ fn amd(root: &Root) -> Vec<Gpu> {
     out
 }
 
+/// Counters give a rate between two readings. The regular readings and the
+/// live ones each have their own last one, so that watching doesn't shorten
+/// what the others average over.
+#[derive(Clone, Copy)]
+pub enum Pace {
+    Regular,
+    Live,
+}
+
 pub struct GpuCollector {
     root: Root,
+    intel: i915::Counters,
+    last: [Option<i915::Sample>; 2],
     smi: Option<PathBuf>,
     stuck: Option<Child>,
     pub error: Option<String>,
 }
 
 impl GpuCollector {
-    pub fn new(root: Root, smi: Option<PathBuf>) -> Self {
+    pub fn new(root: Root, smi: Option<PathBuf>, intel: i915::Counters) -> Self {
         // Only look for nvidia-smi where the NVIDIA driver is loaded.
         let smi = if root.path("/proc/driver/nvidia/version").exists() {
             smi.or_else(|| SMI_PATHS.iter().map(Path::new).find(|p| p.exists()).map(Path::to_path_buf))
         } else {
             None
         };
-        GpuCollector { root, smi, stuck: None, error: None }
+        GpuCollector { root, intel, last: [None, None], smi, stuck: None, error: None }
     }
 
     fn nvidia(&mut self) -> Vec<Gpu> {
@@ -188,9 +214,25 @@ impl GpuCollector {
         }
     }
 
-    pub fn collect(&mut self) -> Vec<Gpu> {
+    /// Start counting for `pace` afresh; false where nothing needs it.
+    pub fn restart(&mut self, pace: Pace) -> bool {
+        let counts = !self.intel.is_empty();
+        self.last[pace as usize] = counts.then(|| self.intel.sample());
+        counts
+    }
+
+    pub fn collect(&mut self, pace: Pace) -> Vec<Gpu> {
         let mut v = self.nvidia();
         v.extend(amd(&self.root));
+        if !self.intel.is_empty() {
+            let now = self.intel.sample();
+            if let Some(before) = self.last[pace as usize].replace(now.clone()) {
+                v.extend(self.intel.between(&before, &now));
+            }
+        }
+        if self.error.is_none() {
+            self.error = self.intel.error.clone();
+        }
         v
     }
 }

@@ -33,6 +33,10 @@ grep -q 'ExecStart=/usr/bin/hostvane smart' /usr/lib/systemd/system/hostvane-sma
 grep -q 'OnUnitActiveSec=' /usr/lib/systemd/system/hostvane-smart.timer
 grep -q /usr/bin/hostvane /usr/lib/systemd/system-sleep/hostvane
 test "$(stat -c %U:%a /var/lib/hostvane)" = hostvane:700
+# The capability for an Intel GPU's counters goes only where there is one.
+test -f /usr/share/hostvane/systemd-intel-gpu.conf
+dropin=/etc/systemd/system/hostvane.service.d/intel-gpu.conf
+if [ -e /sys/bus/event_source/devices/i915 ]; then test -f "$dropin"; else test ! -e "$dropin"; fi
 
 sh "$HERE/smoke.sh" /usr/bin/hostvane
 
@@ -56,6 +60,7 @@ fi
 test ! -e /usr/bin/hostvane
 test ! -e /usr/lib/systemd/system/hostvane.service
 test ! -e /usr/lib/systemd/system/hostvane-smart.timer
+test ! -e /etc/systemd/system/hostvane.service.d
 
 # The release archive and install.sh, with no init system: installs to
 # /usr/local/bin and says how to start the agent by hand.
