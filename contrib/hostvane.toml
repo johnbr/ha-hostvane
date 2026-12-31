@@ -102,7 +102,8 @@
 [gpu]
 #enabled = true
 # Seconds between readings (10-3600). NVIDIA readings run nvidia-smi, whose
-# user needs the group of /dev/nvidiactl (install.sh adds it).
+# user needs the group of /dev/nvidiactl (install.sh adds it). While a card's
+# Live button is on, GPUs are read every second as well.
 #interval = 60
 #nvidia_smi = "/usr/bin/nvidia-smi"
 

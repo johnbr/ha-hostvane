@@ -46,6 +46,16 @@ if [ -e /dev/nvidiactl ]; then
     fi
 fi
 
+# Intel GPU: opening its counters takes a capability, which the agent gives up
+# as soon as it has. "[gpu] enabled = false" in hostvane.toml leaves it out.
+dropin=/etc/systemd/system/hostvane.service.d/intel-gpu.conf
+if [ -n "$(/usr/bin/hostvane caps -c "$CONF" 2>/dev/null)" ]; then
+    install -d -m 0755 "$(dirname "$dropin")"
+    install -m 0644 /usr/share/hostvane/systemd-intel-gpu.conf "$dropin"
+else
+    rm -f "$dropin"
+fi
+
 if ! /usr/bin/hostvane check -c "$CONF" >/dev/null 2>&1; then
     echo "hostvane: $CONF is not valid; run 'hostvane check -c $CONF' to see why." >&2
 fi

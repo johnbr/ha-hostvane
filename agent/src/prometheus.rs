@@ -135,6 +135,12 @@ pub fn render(m: &Metrics) -> String {
         o.put("gpu_temperature_celsius", G, "GPU temperature.", &l, g.temperature);
         o.put("gpu_power_watts", G, "GPU power draw.", &l, g.power);
     }
+    for g in &m.gpus {
+        for e in &g.engines {
+            let l = [("gpu", g.id.as_str()), ("name", g.name.as_str()), ("engine", e.name.as_str())];
+            o.put("gpu_engine_utilization_percent", G, "Utilization of one of the GPU's engines.", &l, e.utilization);
+        }
+    }
     // Families must stay contiguous: one loop per family.
     for u in &m.ups {
         let v = match u.status {

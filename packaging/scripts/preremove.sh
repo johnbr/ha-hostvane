@@ -13,5 +13,6 @@ esac
 if [ -d /run/systemd/system ]; then
     systemctl disable --now hostvane-smart.timer hostvane.service >/dev/null 2>&1 || true
 fi
-rm -f /etc/avahi/services/hostvane.service
+rm -f /etc/avahi/services/hostvane.service /etc/systemd/system/hostvane.service.d/intel-gpu.conf
+rmdir /etc/systemd/system/hostvane.service.d 2>/dev/null || true
 exit 0

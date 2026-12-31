@@ -15,6 +15,7 @@ BIN_DIR=/usr/local/bin
 CONF_DIR=/etc/hostvane
 STATE_DIR=/var/lib/hostvane
 USER_NAME=hostvane
+INTEL_DROPIN=/etc/systemd/system/hostvane.service.d/intel-gpu.conf
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 die() {
@@ -61,7 +62,8 @@ uninstall() {
     systemd)
         systemctl disable --now hostvane hostvane-smart.timer 2>/dev/null || true
         rm -f /etc/systemd/system/hostvane.service /etc/systemd/system/hostvane-smart.service \
-            /etc/systemd/system/hostvane-smart.timer
+            /etc/systemd/system/hostvane-smart.timer "$INTEL_DROPIN"
+        rmdir "$(dirname "$INTEL_DROPIN")" 2>/dev/null || true
         systemctl daemon-reload
         ;;
     openrc)
@@ -115,6 +117,24 @@ if [ ! -f "$CONF_DIR/hostvane.toml" ]; then
 fi
 "$BIN_DIR/hostvane" check -c "$CONF_DIR/hostvane.toml" >/dev/null || die "$CONF_DIR/hostvane.toml is not valid"
 install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$STATE_DIR"
+
+# Intel GPU: opening its counters takes a capability, which the agent gives up
+# as soon as it has. "[gpu] enabled = false" in hostvane.toml leaves it out.
+caps=$("$BIN_DIR/hostvane" caps -c "$CONF_DIR/hostvane.toml")
+if [ "$(init_system)" = systemd ]; then
+    if [ -n "$caps" ]; then
+        install -d -m 0755 "$(dirname "$INTEL_DROPIN")"
+        install -m 0644 "$(contrib systemd/intel-gpu.conf)" "$INTEL_DROPIN"
+    else
+        rm -f "$INTEL_DROPIN"
+    fi
+elif [ -n "$caps" ]; then
+    if setcap "$caps=p" "$BIN_DIR/hostvane" 2>/dev/null; then
+        echo "Gave the agent $caps, to open the Intel GPU's counters as it starts."
+    else
+        echo "No Intel GPU readings: setcap (from libcap) is missing, or can't mark files in $BIN_DIR."
+    fi
+fi
 
 case $(init_system) in
 systemd)

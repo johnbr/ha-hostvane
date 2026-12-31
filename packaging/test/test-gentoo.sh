@@ -45,6 +45,7 @@ grep -q 'ExecStart=/usr/bin/hostvane smart' /usr/lib/systemd/system/hostvane-sma
 grep -q /usr/bin/hostvane /usr/lib/elogind/system-sleep/hostvane
 grep -q 'ExecStart=/usr/bin/hostvane run' /usr/lib/systemd/system/hostvane.service
 test -f /etc/hostvane/hostvane.toml
+test -f /usr/share/hostvane/systemd-intel-gpu.conf
 
 bash "$HERE/smoke.sh" /usr/bin/hostvane
 # A real emerge, seen from the API: emerge.log is for the portage group only.

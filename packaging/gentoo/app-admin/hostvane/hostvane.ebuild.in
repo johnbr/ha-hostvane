@@ -11,7 +11,7 @@ CRATES="
 
 RUST_MIN_VER="1.88.0"
 
-inherit cargo optfeature systemd
+inherit cargo fcaps optfeature systemd
 
 DESCRIPTION="Tiny Linux host metrics agent for Home Assistant"
 HOMEPAGE="https://github.com/johnbr/ha-hostvane"
@@ -71,11 +71,23 @@ src_install() {
 	doins "${c}"/hostvane.toml
 	insinto /usr/share/hostvane
 	newins "${c}"/avahi/hostvane.service avahi-hostvane.service
+	newins "${c}"/systemd/intel-gpu.conf systemd-intel-gpu.conf
 
 	dodoc "${WORKDIR}/${P}"/README.md
 }
 
 pkg_postinst() {
+	# Opening an Intel GPU's counters takes a capability, which the agent
+	# gives up as soon as it has.
+	if [[ -e /sys/bus/event_source/devices/i915 ]]; then
+		fcaps cap_perfmon=p usr/bin/hostvane
+		if systemd_is_booted; then
+			elog "For the Intel GPU's readings under systemd, copy"
+			elog "  /usr/share/hostvane/systemd-intel-gpu.conf to"
+			elog "  /etc/systemd/system/hostvane.service.d/intel-gpu.conf"
+			elog "then run: systemctl daemon-reload && systemctl restart hostvane"
+		fi
+	fi
 	if [[ -z ${REPLACING_VERSIONS} ]]; then
 		elog "Start the agent:"
 		elog "  OpenRC:  rc-update add hostvane default && rc-service hostvane start"

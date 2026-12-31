@@ -34,7 +34,7 @@ It has two parts, and you need both: the **agent** on each Linux host you want t
 - Each physical disk's SMART health, see [below](#disk-health-smart): ok, warning or failing, with the reasons, plus temperature, wear and the last self-test.
 - CPU, memory and memory pressure of chosen cgroups: Docker, Kubernetes, or a single service.
 - Whether each service that starts at boot is running, from OpenRC's or systemd's own files. Under OpenRC, a supervised daemon that died is reported as `crashed`.
-- NVIDIA and AMD GPUs: utilization, memory, temperature and power.
+- NVIDIA and AMD GPUs: utilization, memory, temperature and power. Intel GPUs: utilization, in total and per engine (3D, video, copy).
 - UPSes served by NUT, see [below](#ups-nut): on mains or on battery, charge, runtime, load, power and voltages, with a push the moment the power fails.
 - Clock synchronization as the kernel sees it (`adjtimex`). Also, as diagnostics: open files, the conntrack table and EDAC memory errors.
 - Optionally, all of it in the Prometheus text format at `/metrics`.
@@ -79,6 +79,10 @@ In Home Assistant this is an **Installing packages** binary sensor, with the pro
 ### GPUs
 
 AMD GPUs are read from sysfs. NVIDIA GPUs are read by running `nvidia-smi`, once a minute by default. Loading NVML into the agent would cost about 22 MB of memory that is never given back, and each `nvidia-smi` run takes about 15 ms of CPU. The agent's user needs the group that owns `/dev/nvidiactl`, usually `video`; `install.sh` adds it. If `nvidia-smi` hangs in a wedged driver, the agent keeps the stuck process and starts no others until it exits.
+
+Intel GPUs with the `i915` driver, which is most of them, are read from the driver's own counters, as `intel_gpu_top` does: how busy each engine (3D, video, copy and so on) has been. The GPU's utilization is that of its busiest engine. Reading the counters doesn't keep the GPU awake. They have no reading for memory or temperature, as an integrated GPU shares the processor's. There's none for power either: the processor's meter for it proved wrong on an Intel N100. The newer `xe` driver isn't supported yet.
+
+Only a process with the `CAP_PERFMON` capability may open those counters, so on a host with an Intel GPU the agent starts with it. It opens them first of all, then gives the capability up for good, before it listens on the network. `install.sh` and the `.deb` and `.rpm` packages see to it: under systemd with a drop-in, `/etc/systemd/system/hostvane.service.d/intel-gpu.conf`, and under OpenRC by marking the binary with `setcap cap_perfmon=p`. The Gentoo package marks the binary too; under systemd it tells you how to add the drop-in. `[gpu] enabled = false` leaves it all out, and so does having no Intel GPU.
 
 ### UPS (NUT)
 
@@ -220,11 +224,11 @@ If the agent's state directory is wiped, the token and certificate change, and H
 
 ### Live readings
 
-The card's **Live** button shows CPU, load, memory, network, disk, pressure and cgroup readings every second, with the last five minutes in its charts. Everything else (processes, temperatures, filesystems, GPUs, the UPS) keeps its own pace.
+The card's **Live** button shows CPU, load, memory, network, disk, pressure, cgroup and GPU readings every second, with the last five minutes in its charts. Everything else (processes, temperatures, filesystems, the UPS) keeps its own pace. Where `nvidia-smi` is slow, as it is without `nvidia-persistenced` on a GPU nothing else uses, GPU readings come less often, so that they take no more than a twentieth of the time. GPUs need agent 0.13 or later for this.
 
 - **Nothing is recorded.** Live readings go only to the cards that asked. Entities, their averages and the recorder carry on at the poll interval as if nobody were watching.
 - **It ends by itself:** after ten minutes, when the page is hidden, or when the host stops answering. It isn't remembered across page loads.
-- **It costs the host little.** The agent samples every second instead of every five, only while somebody watches: about 0.2% of one core on an Intel N100. However many cards are live, each host is asked once a second.
+- **It costs the host little.** The agent samples every second instead of every five, only while somebody watches: about 0.2% of one core on an Intel N100. An NVIDIA GPU adds a run of `nvidia-smi` each second, 2-3% of one core on a desktop. However many cards are live, each host is asked once a second.
 
 An agent from before this feature can't sample faster on request. Its live readings come every 5 seconds, and the button says so.
 
@@ -350,7 +354,7 @@ All responses are JSON. Every route except `/v1/health` needs an `Authorization:
 | `GET /v1/health` | `{"status":"ok","api":1}`: nothing about the host |
 | `GET /v1/info` | Identity (hostname, OS, kernel, hardware, boot id) and the inventory of filesystems, interfaces and temperature sensors |
 | `GET /v1/metrics?window=30&history_since=T` | Every reading. Rates are averaged over `window` seconds (5–900). With `history_since` (a Unix time; `0` for all), also `history`: the 10-second points newer than `T`, as for `/v1/history` |
-| `GET /v1/metrics?live=1` | The same, with the rates of the last second (`window` is ignored) and `"live": true`. It answers with the agent's next sample, so asking again straight away gives every sample once. Each request keeps the agent sampling every second for the next 10 s |
+| `GET /v1/metrics?live=1` | The same, with the rates of the last second (`window` is ignored) and `"live": true`. GPUs are read again for it too, which `collectors.gpu_live` says. It answers with the agent's next sample, so asking again straight away gives every sample once. Each request keeps the agent sampling every second for the next 10 s |
 | `GET /v1/history?since=T` | The 10-second points newer than `T` (at most a day), as columns: `t`, `cpu`, `iowait`, `memory` (percent) and per-interface `rx`/`tx` (bytes/s); `null` where a reading was missing |
 | `GET /v1/processes?sort=cpu\|memory&state=D&limit=50` | The last process scan: every process (or those in one state), plus the hung tasks |
 | `GET /metrics` | Prometheus text format, when `prometheus = true` |
