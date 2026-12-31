@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/johnbr/ha-hostvane/compare/v0.12.0...v0.13.0) (2026-12-31)
+
+
+### Features
+
+* Intel GPUs, engine by engine, and GPU readings every second while a card is live ([#40](https://github.com/johnbr/ha-hostvane/issues/40)) ([536b101](https://github.com/johnbr/ha-hostvane/commit/536b101c1fd32c6e9e404c6ed13811e0fee08b6d))
+
 ## [0.12.0](https://github.com/johnbr/ha-hostvane/compare/v0.11.0...v0.12.0) (2026-12-30)
 
 
